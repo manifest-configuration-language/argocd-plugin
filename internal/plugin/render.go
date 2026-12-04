@@ -314,6 +314,9 @@ func decodeResource(data []byte) (map[string]any, error) {
 	if err := decoder.Decode(&object); err != nil {
 		return nil, err
 	}
+	if object == nil {
+		return nil, errors.New("MCL artifact must contain a Kubernetes resource object")
+	}
 	var extra map[string]any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return nil, errors.New("MCL artifact contains multiple JSON values")

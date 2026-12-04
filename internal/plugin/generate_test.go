@@ -736,6 +736,14 @@ func TestDecodeResourcePreservesLargeIntegers(t *testing.T) {
 	}
 }
 
+func TestDecodeResourceRejectsNull(t *testing.T) {
+	t.Parallel()
+
+	if _, err := decodeResource([]byte("null")); err == nil {
+		t.Fatal("decodeResource accepted a null artifact")
+	}
+}
+
 func writeProjectFile(t *testing.T, root, name, contents string) {
 	t.Helper()
 	path := filepath.Join(root, name)
