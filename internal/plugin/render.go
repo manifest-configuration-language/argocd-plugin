@@ -3,6 +3,7 @@ package plugin
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
+	"github.com/shopspring/decimal"
 	"gopkg.in/yaml.v3"
 )
 
@@ -138,7 +140,7 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 					resources[identity] = item
 				} else if item.scope != resourceID.scope {
 					return fmt.Errorf("MCL operations resolve inconsistent resource scope for %s", resourceID.display)
-				} else if !equalYAML(item.object, object) {
+				} else if !equalResourceValues(item.object, object) {
 					return fmt.Errorf("MCL operations render conflicting contents for %s", resourceID.display)
 				}
 				if err := assignLifecycle(item, phase, artifact.Lifecycle); err != nil {
@@ -172,7 +174,7 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 		if err := applyLifecycle(item); err != nil {
 			return fmt.Errorf("resource %s: %w", item.display, err)
 		}
-		data, err := yaml.Marshal(item.object)
+		data, err := yaml.Marshal(withExactNumbers(item.object))
 		if err != nil {
 			return fmt.Errorf("encode resource %s: %w", item.display, err)
 		}
@@ -309,7 +311,8 @@ func findProjectRoot(directory string) string {
 }
 
 func decodeResource(data []byte) (map[string]any, error) {
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var object map[string]any
 	if err := decoder.Decode(&object); err != nil {
 		return nil, err
@@ -554,9 +557,90 @@ func equivalentAnnotationValue(key, existing, expected string) bool {
 	return slices.Equal(values(existing), values(expected))
 }
 
-func equalYAML(left, right map[string]any) bool {
-	a, errA := yaml.Marshal(left)
-	b, errB := yaml.Marshal(right)
+func equalResourceValues(left, right map[string]any) bool {
+	return equalJSONValues(left, right)
+}
 
-	return errA == nil && errB == nil && bytes.Equal(a, b)
+func equalJSONValues(left, right any) bool {
+	switch left := left.(type) {
+	case json.Number:
+		right, ok := right.(json.Number)
+		if !ok {
+			return false
+		}
+		leftIsDecimal := strings.ContainsAny(left.String(), ".eE")
+		rightIsDecimal := strings.ContainsAny(right.String(), ".eE")
+		if leftIsDecimal != rightIsDecimal {
+			return false
+		}
+		if !leftIsDecimal {
+			return left == right
+		}
+		leftDecimal, errLeft := decimal.NewFromString(left.String())
+		rightDecimal, errRight := decimal.NewFromString(right.String())
+
+		return errLeft == nil && errRight == nil && leftDecimal.Equal(rightDecimal)
+	case map[string]any:
+		right, ok := right.(map[string]any)
+		if !ok || len(left) != len(right) {
+			return false
+		}
+		for key, value := range left {
+			other, exists := right[key]
+			if !exists || !equalJSONValues(value, other) {
+				return false
+			}
+		}
+
+		return true
+	case []any:
+		right, ok := right.([]any)
+		if !ok || len(left) != len(right) {
+			return false
+		}
+		for index := range left {
+			if !equalJSONValues(left[index], right[index]) {
+				return false
+			}
+		}
+
+		return true
+	default:
+		return left == right
+	}
+}
+
+type exactYAMLNumber string
+
+func (number exactYAMLNumber) MarshalYAML() (any, error) {
+	text := string(number)
+	tag := "!!int"
+	if strings.ContainsAny(text, ".eE") {
+		tag = "!!float"
+	}
+
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: text}, nil
+}
+
+func withExactNumbers(value any) any {
+	switch value := value.(type) {
+	case json.Number:
+		return exactYAMLNumber(value)
+	case map[string]any:
+		result := make(map[string]any, len(value))
+		for key, item := range value {
+			result[key] = withExactNumbers(item)
+		}
+
+		return result
+	case []any:
+		result := make([]any, len(value))
+		for index, item := range value {
+			result[index] = withExactNumbers(item)
+		}
+
+		return result
+	default:
+		return value
+	}
 }

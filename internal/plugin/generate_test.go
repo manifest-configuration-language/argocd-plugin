@@ -736,6 +736,100 @@ func TestDecodeResourcePreservesLargeIntegers(t *testing.T) {
 	}
 }
 
+func TestDecodeResourcePreservesDecimalPrecision(t *testing.T) {
+	t.Parallel()
+
+	const value = "0.1234567890123456789"
+	resource, err := decodeResource([]byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"decimal"},"data":{"value":` + value + `}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := yaml.Marshal(withExactNumbers(resource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), value) {
+		t.Fatalf("encoded resource lost decimal precision: %s", encoded)
+	}
+	different, err := decodeResource([]byte(`{"value":0.1234567890123456788}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := decodeResource([]byte(`{"value":0.1234567890123456789}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if equalResourceValues(original, different) {
+		t.Fatal("distinct decimals compare equal")
+	}
+}
+
+func TestDecodeResourcePreservesJSONNumberLexemesAndStringTypes(t *testing.T) {
+	t.Parallel()
+
+	resource, err := decodeResource([]byte(`{"values":[1e+3,18446744073709551616,0.1234567890123456789,"001","true","null",null]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := yaml.Marshal(withExactNumbers(resource))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(encoded, &document); err != nil {
+		t.Fatal(err)
+	}
+	values := document.Content[0].Content[1].Content
+	want := []struct {
+		value string
+		tag   string
+	}{
+		{"1e+3", "!!float"},
+		{"18446744073709551616", "!!int"},
+		{"0.1234567890123456789", "!!float"},
+		{"001", "!!str"},
+		{"true", "!!str"},
+		{"null", "!!str"},
+		{"null", "!!null"},
+	}
+	if len(values) != len(want) {
+		t.Fatalf("encoded values = %d, want %d:\n%s", len(values), len(want), encoded)
+	}
+	for index, expected := range want {
+		if values[index].Value != expected.value || values[index].Tag != expected.tag {
+			t.Errorf("value %d = (%q, %q), want (%q, %q)", index, values[index].Value, values[index].Tag, expected.value, expected.tag)
+		}
+	}
+}
+
+func TestEqualResourceValuesUsesMCLNumericSemantics(t *testing.T) {
+	t.Parallel()
+
+	decode := func(value string) map[string]any {
+		t.Helper()
+		resource, err := decodeResource([]byte(`{"value":` + value + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return resource
+	}
+	tests := []struct {
+		left, right string
+		equal       bool
+	}{
+		{"1", "1.0", false},
+		{"1.0", "1.00", true},
+		{"1e0", "1.0", true},
+		{"0.1", "0.1001", false},
+	}
+	for _, test := range tests {
+		if equal := equalResourceValues(decode(test.left), decode(test.right)); equal != test.equal {
+			t.Errorf("equalResourceValues(%s, %s) = %t, want %t", test.left, test.right, equal, test.equal)
+		}
+	}
+}
+
 func TestDecodeResourceRejectsNull(t *testing.T) {
 	t.Parallel()
 
