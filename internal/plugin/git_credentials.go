@@ -24,7 +24,7 @@ func gitCredentialProvider() mcl.GitCredentialProvider {
 }
 
 func gitCredentialProviderWithAsk(ask func(context.Context, string) (string, error)) mcl.GitCredentialProvider {
-	if os.Getenv("GIT_ASKPASS") != "argocd" || os.Getenv("ARGOCD_BINARY_NAME") != "argocd-git-ask-pass" || os.Getenv("ARGOCD_GIT_ASKPASS_NONCE") == "" {
+	if !gitCredentialProviderEnabled() {
 		return nil
 	}
 
@@ -44,6 +44,12 @@ func gitCredentialProviderWithAsk(ask func(context.Context, string) (string, err
 
 		return mcl.GitCredentials{Username: username, Password: password}, nil
 	}
+}
+
+func gitCredentialProviderEnabled() bool {
+	return os.Getenv("GIT_ASKPASS") == "argocd" &&
+		os.Getenv("ARGOCD_BINARY_NAME") == "argocd-git-ask-pass" &&
+		os.Getenv("ARGOCD_GIT_ASKPASS_NONCE") != ""
 }
 
 func askGitCredential(ctx context.Context, prompt string) (string, error) {

@@ -106,7 +106,11 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 	if err != nil {
 		return err
 	}
-	evaluationOptions := newEvaluationOptions(options)
+	evaluationOptions, cleanupCache, err := newEvaluationOptions(options)
+	if err != nil {
+		return fmt.Errorf("create authenticated dependency cache: %w", err)
+	}
+	defer cleanupCache()
 	configureGitCredentialProvider(&evaluationOptions)
 	if err := mcl.FetchFileWithParametersAndOptionsContext(ctx, entry, parameters, evaluationOptions); err != nil {
 		return fmt.Errorf("fetch locked MCL dependencies: %w", err)
@@ -275,7 +279,11 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 	if err != nil {
 		return err
 	}
-	evaluationOptions := newEvaluationOptions(options)
+	evaluationOptions, cleanupCache, err := newEvaluationOptions(options)
+	if err != nil {
+		return fmt.Errorf("create authenticated dependency cache: %w", err)
+	}
+	defer cleanupCache()
 	configureGitCredentialProvider(&evaluationOptions)
 	if err := mcl.FetchFileWithParametersAndOptionsContext(ctx, entry, parameters, evaluationOptions); err != nil {
 		return fmt.Errorf("fetch locked MCL dependencies: %w", err)
