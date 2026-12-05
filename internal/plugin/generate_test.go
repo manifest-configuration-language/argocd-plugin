@@ -394,6 +394,47 @@ metadata:
 	}
 }
 
+func TestGenerateRejectsLifecycleIdentityChangingBetweenOperations(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeProjectFile(t, root, "main.mcl", `let options =
+  kubeVersion: "1.36.0"
+  apiVersions:
+    - "batch/v1"
+  releaseName: "sample"
+  namespace: "default"
+let resources = helm.render("chart", options)
+let resource = resources[0]
+let identified = lifecycle.withIdentity(resource, "migration")
+emit identified
+`)
+	writeProjectFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: sample\nversion: 0.1.0\n")
+	writeProjectFile(t, root, "chart/templates/migration.yaml", `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ if .Release.IsInstall }}sample-migration{{ else }}sample-upgrade{{ end }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migration
+          image: busybox:1.37.0
+`)
+
+	err := generateFrom(t.Context(), root, "[]", &bytes.Buffer{})
+	if err == nil ||
+		!strings.Contains(err.Error(), "MCL update phase before.update") ||
+		!strings.Contains(err.Error(), "MCL lifecycle identity") ||
+		!strings.Contains(err.Error(), "sample-migration") ||
+		!strings.Contains(err.Error(), "sample-upgrade") {
+		t.Fatalf("generateFrom() error = %v, want operation-specific lifecycle identity conflict", err)
+	}
+}
+
 func TestListInputFilesIncludesMCLAndParameterInputs(t *testing.T) {
 	t.Parallel()
 

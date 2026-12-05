@@ -42,6 +42,38 @@ type operationSpec struct {
 	phases []string
 }
 
+type lifecycleIdentityRegistry struct {
+	resourcesByIdentity  map[string]registeredLifecycleResource
+	identitiesByResource map[string]string
+}
+
+type registeredLifecycleResource struct {
+	key           string
+	display       string
+	generatedName bool
+}
+
+func (registry *lifecycleIdentityRegistry) register(identity string, resource resourceIdentityValue) error {
+	if identity == "" {
+		return nil
+	}
+	current := registeredLifecycleResource{key: resource.key, display: resource.display, generatedName: resource.generatedName}
+	if previousResource, exists := registry.resourcesByIdentity[identity]; exists &&
+		(previousResource.key != current.key || previousResource.generatedName != current.generatedName) {
+		return fmt.Errorf("MCL lifecycle identity %q resolves to inconsistent Kubernetes resources %s and %s", identity, previousResource.display, current.display)
+	}
+	registry.resourcesByIdentity[identity] = current
+	if resource.generatedName {
+		return nil
+	}
+	if previousIdentity, exists := registry.identitiesByResource[resource.key]; exists && previousIdentity != identity {
+		return fmt.Errorf("MCL lifecycle identities %q and %q resolve to the same Kubernetes resource %s", previousIdentity, identity, resource.display)
+	}
+	registry.identitiesByResource[resource.key] = identity
+
+	return nil
+}
+
 const (
 	beforeCreate   = "before.create"
 	beforeUpdate   = "before.update"
@@ -82,6 +114,10 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 	resources := make(map[string]*renderedResource)
 	resourceScopes := make(map[string]resourceScope)
 	unknownScopeNamespaces := make(map[string]string)
+	lifecycleIdentities := lifecycleIdentityRegistry{
+		resourcesByIdentity:  make(map[string]registeredLifecycleResource),
+		identitiesByResource: make(map[string]string),
+	}
 	operations := operationsFor(options)
 	for _, operation := range operations {
 		bundle, err := mcl.EvaluateFileForOperationWithParametersAndOptionsContext(ctx, entry, operation.name, parameters, evaluationOptions)
@@ -113,10 +149,13 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 				if err != nil {
 					return err
 				}
+				if resourceID.generatedName && artifact.ArtifactID == "" {
+					return errors.New("a generated-name lifecycle resource requires lifecycle.withIdentity with a stable key")
+				}
+				if err := lifecycleIdentities.register(artifact.ArtifactID, resourceID); err != nil {
+					return fmt.Errorf("MCL %s phase %s: %w", operation.name, phase, err)
+				}
 				if resourceID.generatedName {
-					if artifact.ArtifactID == "" {
-						return errors.New("a generated-name lifecycle resource requires lifecycle.withIdentity with a stable key")
-					}
 					if slices.Contains(artifact.Lifecycle.Cleanup, "before-next-run") {
 						return errors.New("MCL cleanup policy \"before-next-run\" cannot be used with metadata.generateName; use \"on-success\" or \"on-failure\"")
 					}
