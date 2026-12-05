@@ -8,10 +8,16 @@ spec:
     spec:
       containers:
         - name: mcl
-          image: ghcr.io/manifest-configuration-language/argocd-plugin:v0.1.1
+          image: ghcr.io/manifest-configuration-language/argocd-plugin:v0.1.4
           imagePullPolicy: IfNotPresent
           command:
             - /var/run/argocd/argocd-cmp-server
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
           env:
             - name: ARGOCD_EXEC_TIMEOUT
               value: 10m

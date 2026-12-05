@@ -120,7 +120,7 @@ jobs:
             --dry-run=client -o yaml | kubectl apply -f -
           patch_file="$(mktemp)"
           trap 'rm -f "$patch_file"' EXIT
-          sed "s#ghcr.io/manifest-configuration-language/argocd-plugin:v0.1.1#$MCL_PLUGIN_IMAGE#" \
+          sed -E "s#ghcr.io/manifest-configuration-language/argocd-plugin:[^[:space:]]+#$MCL_PLUGIN_IMAGE#" \
             examples/install/kustomize/argocd-repo-server-patch.yaml > "$patch_file"
           kubectl patch -n argocd deployment/argocd-repo-server \
             --type=strategic --patch-file "$patch_file"

@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: argocd
+
+resources:
+  - ../kustomize
+
+configMapGenerator:
+  - name: mcl-plugin-config
+    files:
+      - plugin.yaml
+
+patches:
+  - path: argocd-repo-server-git-auth-patch.yaml
+    target:
+      kind: Deployment
+      name: argocd-repo-server

@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argocd-repo-server
+  namespace: argocd
+spec:
+  template:
+    spec:
+      securityContext:
+        # Allow both argocd-repo-server and the UID/GID 999 mcl sidecar
+        # to access the shared ARGOCD_ASK_PASS_SOCK Unix socket directory.
+        fsGroup: 999
+      containers:
+        - name: argocd-repo-server
+          env:
+            - name: ARGOCD_ASK_PASS_SOCK
+              value: /var/run/mcl-askpass/argocd-git-ask-pass.sock
+          volumeMounts:
+            - name: mcl-askpass
+              mountPath: /var/run/mcl-askpass
+        - name: mcl
+          env:
+            - name: ARGOCD_ASK_PASS_SOCK
+              value: /var/run/mcl-askpass/argocd-git-ask-pass.sock
+          volumeMounts:
+            - name: mcl-plugin-config
+              mountPath: /home/argocd/cmp-server/config/plugin.yaml
+              subPath: plugin.yaml
+              readOnly: true
+            - name: mcl-askpass
+              mountPath: /var/run/mcl-askpass
+      volumes:
+        - name: mcl-plugin-config
+          configMap:
+            name: mcl-plugin-config
+        - name: mcl-askpass
+          emptyDir: {}

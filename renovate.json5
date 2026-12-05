@@ -1,11 +1,19 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>manifest-configuration-language/renovate-config"],
+  "kubernetes": {
+    "managerFilePatterns": ["/examples\\/install\\/.*\\.ya?ml$/"]
+  },
   "packageRules": [
     {
       "matchManagers": ["gomod"],
       "matchPackageNames": ["github.com/manifest-configuration-language/mcl"],
       "automerge": false
+    },
+    {
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/kube-openapi"],
+      "enabled": false
     }
   ]
 }

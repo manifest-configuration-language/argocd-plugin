@@ -28,5 +28,6 @@ spec:
         string: 'false'
       - name: kubernetes-version
         title: Kubernetes schema version
+  allowConcurrency: true
   preserveFileMode: false
   provideGitCreds: false
