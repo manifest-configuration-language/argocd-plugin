@@ -3,7 +3,7 @@ module github.com/manifest-configuration-language/argocd-plugin
 go 1.27.3
 
 require (
-	github.com/manifest-configuration-language/mcl v0.4.12-0.20261205074520-cd21bbfa1415
+	github.com/manifest-configuration-language/mcl v0.5.0
 	github.com/shopspring/decimal v1.6.0
 	go.yaml.in/yaml/v3 v3.0.5
 	k8s.io/apimachinery v0.37.2
