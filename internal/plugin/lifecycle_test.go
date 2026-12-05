@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,9 +10,11 @@ import (
 )
 
 const (
-	annotationsKey = "annotations"
-	preSyncHook    = "PreSync"
-	metadataKey    = "metadata"
+	annotationsKey       = "annotations"
+	cleanupBeforeNextRun = "before-next-run"
+	cleanupOnSuccess     = "on-success"
+	preSyncHook          = "PreSync"
+	metadataKey          = "metadata"
 )
 
 func TestApplyLifecycle(t *testing.T) {
@@ -29,7 +32,7 @@ func TestApplyLifecycle(t *testing.T) {
 			item: renderedResource{
 				object:  map[string]any{metadataKey: map[string]any{"name": "job"}},
 				hooks:   []string{preSyncHook},
-				cleanup: []string{"before-next-run", "on-success"},
+				cleanup: []string{cleanupBeforeNextRun, cleanupOnSuccess},
 				wave:    -2,
 				waveSet: true,
 			},
@@ -47,7 +50,7 @@ func TestApplyLifecycle(t *testing.T) {
 					},
 				}},
 				hooks:   []string{preSyncHook},
-				cleanup: []string{"before-next-run", "on-success"},
+				cleanup: []string{cleanupBeforeNextRun, cleanupOnSuccess},
 			},
 			wantHook: preSyncHook,
 		},
@@ -112,6 +115,59 @@ func TestAssignLifecycleRejectsConflictingPriorityForSharedArgoHookPhase(t *test
 	err := assignLifecycle(item, beforeUpdate, mcl.Lifecycle{Events: []string{beforeUpdate}, Priority: 2, Wait: true})
 	if err == nil || !strings.Contains(err.Error(), "conflicting sync waves") {
 		t.Fatalf("assignLifecycle() error = %v, want conflicting sync waves", err)
+	}
+}
+
+func TestAssignLifecycleRequiresMatchingCleanupPolicies(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		first   []string
+		second  []string
+		wantErr bool
+	}{
+		{name: "same set in different order", first: []string{cleanupOnSuccess, cleanupBeforeNextRun}, second: []string{cleanupBeforeNextRun, cleanupOnSuccess}},
+		{name: "different policy", first: []string{cleanupOnSuccess}, second: []string{"on-failure"}, wantErr: true},
+		{name: "empty and nonempty", first: []string{}, second: []string{cleanupOnSuccess}, wantErr: true},
+		{name: "before next run and another policy", first: []string{cleanupBeforeNextRun}, second: []string{cleanupOnSuccess}, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			item := &renderedResource{}
+			if err := assignLifecycle(item, beforeCreate, mcl.Lifecycle{Events: []string{beforeCreate}, Cleanup: test.first, Wait: true}); err != nil {
+				t.Fatal(err)
+			}
+			err := assignLifecycle(item, beforeUpdate, mcl.Lifecycle{Events: []string{beforeUpdate}, Cleanup: test.second, Wait: true})
+			if test.wantErr {
+				if err == nil || !strings.Contains(err.Error(), `phases "before.create" and "before.update"`) || !strings.Contains(err.Error(), "Cleanup") {
+					t.Fatalf("assignLifecycle() error = %v, want phase-specific Cleanup conflict", err)
+				}
+
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(item.cleanup, []string{cleanupBeforeNextRun, cleanupOnSuccess}) {
+				t.Fatalf("validated Cleanup = %v, want normalized set", item.cleanup)
+			}
+		})
+	}
+}
+
+func TestAssignLifecycleCleanupIsIndependentForDistinctResources(t *testing.T) {
+	t.Parallel()
+
+	first := &renderedResource{}
+	second := &renderedResource{}
+	if err := assignLifecycle(first, beforeCreate, mcl.Lifecycle{Events: []string{beforeCreate}, Cleanup: []string{"on-success"}, Wait: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := assignLifecycle(second, beforeUpdate, mcl.Lifecycle{Events: []string{beforeUpdate}, Cleanup: []string{"on-failure"}, Wait: true}); err != nil {
+		t.Fatal(err)
 	}
 }
 

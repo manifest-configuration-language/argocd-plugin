@@ -24,6 +24,7 @@ type renderedResource struct {
 	object               map[string]any
 	hooks                []string
 	cleanup              []string
+	cleanupPhase         string
 	wave                 int
 	waveSet              bool
 	regular              bool
@@ -377,7 +378,16 @@ func assignLifecycle(item *renderedResource, phase string, lifecycle mcl.Lifecyc
 		}
 	}
 	if strings.HasPrefix(phase, "before.") || strings.HasPrefix(phase, "after.") || phase == verifyPhase {
-		item.cleanup = append(item.cleanup, lifecycle.Cleanup...)
+		cleanup := slices.Clone(lifecycle.Cleanup)
+		slices.Sort(cleanup)
+		cleanup = slices.Compact(cleanup)
+		if item.cleanupPhase != "" && !slices.Equal(item.cleanup, cleanup) {
+			return fmt.Errorf("MCL lifecycle phases %q and %q assign conflicting Cleanup policies %v and %v", item.cleanupPhase, phase, item.cleanup, cleanup)
+		}
+		if item.cleanupPhase == "" {
+			item.cleanup = cleanup
+			item.cleanupPhase = phase
+		}
 	}
 
 	return nil

@@ -245,6 +245,28 @@ emit update
 	}
 }
 
+func TestGenerateRejectsConflictingCleanupPoliciesForJoinedHook(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeProjectFile(t, root, "main.mcl", `let resource =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: "shared-hook"
+let create = lifecycle.attach(resource, ["before.create"], 0, true, ["on-success"])
+let update = lifecycle.attach(resource, ["before.update"], 0, true, ["on-failure"])
+emit create
+emit update
+`)
+	err := generateFrom(t.Context(), root, "[]", &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "/ConfigMap/default/shared-hook") ||
+		!strings.Contains(err.Error(), `phases "before.create" and "before.update"`) ||
+		!strings.Contains(err.Error(), "Cleanup") {
+		t.Fatalf("generateFrom() error = %v, want resource-specific Cleanup conflict", err)
+	}
+}
+
 func TestGenerateRejectsBootstrapAndPreSyncInOneApplication(t *testing.T) {
 	t.Parallel()
 
