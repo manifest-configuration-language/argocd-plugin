@@ -251,24 +251,11 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 	}
 	inputs := make(map[string]struct{})
 	inputs["main.mcl"] = struct{}{}
-	for _, parameterFile := range options.parameterFiles {
-		if strings.Contains(parameterFile, ";") {
-			return fmt.Errorf("input path %q contains the reserved path separator ';'", parameterFile)
+	for _, parameterInput := range options.parameterInputs {
+		if strings.Contains(parameterInput, ";") {
+			return fmt.Errorf("input path %q contains the reserved path separator ';'", parameterInput)
 		}
-		inputs[filepath.ToSlash(filepath.Clean(parameterFile))] = struct{}{}
-		resolvedParameterFile, err := projectFile(root, parameterFile)
-		if err != nil {
-			return err
-		}
-		relativeParameterFile, err := filepath.Rel(root, resolvedParameterFile)
-		if err != nil {
-			return fmt.Errorf("resolve parameter input path %q: %w", parameterFile, err)
-		}
-		relativeParameterFile = filepath.ToSlash(relativeParameterFile)
-		if strings.Contains(relativeParameterFile, ";") {
-			return fmt.Errorf("input path %q contains the reserved path separator ';'", relativeParameterFile)
-		}
-		inputs[relativeParameterFile] = struct{}{}
+		inputs[parameterInput] = struct{}{}
 	}
 	for _, operation := range operationsFor(options) {
 		_, readFiles, err := evaluateWithReadFiles(ctx, entry, operation.name, parameters, evaluationOptions)
