@@ -26,7 +26,7 @@ emit resource
 	}
 	cache := filepath.Join(t.TempDir(), "mcl-cache")
 	options := mcl.EvaluationOptions{CacheDirectory: cache}
-	if err := mcl.UpdateFileWithParametersAndOptionsContext(t.Context(), entry, nil, options); err != nil {
+	if err := mcl.UpdateLock(t.Context(), mcl.UpdateLockRequest{Input: mcl.FileInput{Path: entry}, Options: options}); err != nil {
 		t.Fatalf("MCL SDK lock update error = %v", err)
 	}
 	lock, err := os.ReadFile(lockPath)

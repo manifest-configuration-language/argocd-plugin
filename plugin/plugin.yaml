@@ -23,6 +23,9 @@ spec:
       - name: include-verify
         title: Include verify Hooks
         string: 'false'
+      - name: ignore-rollback-hooks
+        title: Ignore rollback Hooks
+        string: 'false'
       - name: kubernetes-version
         title: Kubernetes schema version
   preserveFileMode: false

@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestGenerateRendersLifecycleAndOrdinaryResources(t *testing.T) {
@@ -464,7 +464,7 @@ emit resource
 	if err := os.Symlink("config", filepath.Join(root, "apps/worker/settings")); err != nil {
 		t.Fatal(err)
 	}
-	if err := mcl.UpdateFileWithParametersAndOptionsContext(t.Context(), filepath.Join(root, "apps/worker/main.mcl"), nil, mcl.EvaluationOptions{}); err != nil {
+	if err := mcl.UpdateLock(t.Context(), mcl.UpdateLockRequest{Input: mcl.FileInput{Path: filepath.Join(root, "apps/worker/main.mcl")}}); err != nil {
 		t.Fatalf("create MCL lockfile fixture: %v", err)
 	}
 	var output bytes.Buffer
@@ -504,7 +504,7 @@ emit resource
 	if err := os.Symlink("schemas/resource.json", filepath.Join(source, "schema.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := mcl.UpdateFileWithParametersAndOptionsContext(t.Context(), filepath.Join(source, "main.mcl"), nil, mcl.EvaluationOptions{}); err != nil {
+	if err := mcl.UpdateLock(t.Context(), mcl.UpdateLockRequest{Input: mcl.FileInput{Path: filepath.Join(source, "main.mcl")}}); err != nil {
 		t.Fatalf("create MCL lockfile fixture: %v", err)
 	}
 
@@ -902,6 +902,130 @@ func TestDecodeResourceRejectsNull(t *testing.T) {
 
 	if _, err := decodeResource([]byte("null")); err == nil {
 		t.Fatal("decodeResource accepted a null artifact")
+	}
+}
+
+func TestGenerateRespectsIgnoreRollbackHooksParameter(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeProjectFile(t, root, "main.mcl", `let options =
+  kubeVersion: "1.36.0"
+  apiVersions:
+    - "batch/v1"
+    - "v1"
+  releaseName: "sample"
+  namespace: "default"
+let resources = helm.render("chart", options)
+emit resources
+`)
+	writeProjectFile(t, root, "chart/Chart.yaml", "apiVersion: v2\nname: sample\nversion: 0.1.0\n")
+	writeProjectFile(t, root, "chart/templates/rollback-only.yaml", `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-rollback-only
+  annotations:
+    helm.sh/hook: pre-rollback,post-rollback
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: rollback
+          image: busybox:1.37.0
+`)
+	writeProjectFile(t, root, "chart/templates/shared-hook.yaml", `apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-install-or-rollback
+  annotations:
+    helm.sh/hook: pre-install,pre-rollback
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: hook
+          image: busybox:1.37.0
+`)
+	writeProjectFile(t, root, "chart/templates/configmap.yaml", `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+`)
+
+	if err := generateFrom(t.Context(), root, "[]", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "before.rollback") {
+		t.Fatalf("generateFrom() without ignore-rollback-hooks error = %v, want rollback rejection", err)
+	}
+
+	const params = `[{"name":"ignore-rollback-hooks","string":"true"}]`
+	var output bytes.Buffer
+	if err := generateFrom(t.Context(), root, params, &output); err != nil {
+		t.Fatalf("generateFrom() with ignore-rollback-hooks=true error = %v", err)
+	}
+	manifest := output.String()
+	if strings.Contains(manifest, "sample-rollback-only") {
+		t.Fatalf("rollback-only hook was emitted when ignore-rollback-hooks=true:\n%s", manifest)
+	}
+	if !strings.Contains(manifest, "sample-install-or-rollback") || !strings.Contains(manifest, "argocd.argoproj.io/hook: PreSync") {
+		t.Fatalf("pre-install,pre-rollback hook was not emitted as PreSync:\n%s", manifest)
+	}
+	if !strings.Contains(manifest, "name: sample") {
+		t.Fatalf("regular ConfigMap missing from output:\n%s", manifest)
+	}
+
+	var inputs bytes.Buffer
+	if err := listInputFilesFrom(t.Context(), root, params, ".", &inputs); err != nil {
+		t.Fatalf("listInputFilesFrom() with ignore-rollback-hooks=true error = %v", err)
+	}
+	if !strings.Contains(inputs.String(), "main.mcl") {
+		t.Fatalf("unexpected inputs output: %q", inputs.String())
+	}
+}
+
+func TestGenerateEnforcesCompositeOutputBudget(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeProjectFile(t, root, "main.mcl", `let createHook =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: "create-hook"
+  data:
+    payload: "`+strings.Repeat("a", 120)+`"
+let updateHook =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: "update-hook"
+  data:
+    payload: "`+strings.Repeat("b", 120)+`"
+emit lifecycle.attach(createHook, ["before.create"], 0, true, [])
+emit lifecycle.attach(updateHook, ["before.update"], 0, true, [])
+`)
+
+	var full bytes.Buffer
+	if err := generateFromWithOutputLimit(t.Context(), root, "[]", 2048, &full); err != nil {
+		t.Fatalf("generateFromWithOutputLimit(2048) error = %v", err)
+	}
+	exactSize := int64(full.Len())
+
+	var exact bytes.Buffer
+	if err := generateFromWithOutputLimit(t.Context(), root, "[]", exactSize, &exact); err != nil {
+		t.Fatalf("generateFromWithOutputLimit(exact=%d) error = %v", exactSize, err)
+	}
+	if !bytes.Equal(exact.Bytes(), full.Bytes()) {
+		t.Fatal("exact-budget output differed from full output")
+	}
+
+	var partial bytes.Buffer
+	err := generateFromWithOutputLimit(t.Context(), root, "[]", exactSize-1, &partial)
+	if !errors.Is(err, errOutputLimitExceeded) {
+		t.Fatalf("generateFromWithOutputLimit(exact-1) error = %v, want errOutputLimitExceeded", err)
+	}
+	if partial.Len() != 0 {
+		t.Fatalf("generateFromWithOutputLimit wrote %d partial bytes on error", partial.Len())
 	}
 }
 

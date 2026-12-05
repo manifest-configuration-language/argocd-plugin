@@ -3,10 +3,19 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/manifest-configuration-language/argocd-plugin/internal/plugin"
+)
+
+const (
+	defaultExecutionTimeout = 10 * time.Minute
+	maxTimeoutGraceMargin   = 5 * time.Second
 )
 
 func main() {
@@ -14,16 +23,40 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: mcl-argocd generate|inputs")
 		os.Exit(2)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	var err error
-	if os.Args[1] == "generate" {
-		err = plugin.Generate(ctx, os.Getenv("ARGOCD_APP_PARAMETERS"), os.Stdout)
-	} else {
-		err = plugin.ListInputFiles(ctx, os.Getenv("ARGOCD_APP_PARAMETERS"), os.Getenv("ARGOCD_APP_SOURCE_PATH"), os.Stdout)
-	}
-	if err != nil {
+	if err := runCommand(os.Args[1]); err != nil {
 		fmt.Fprintln(os.Stderr, plugin.FormatError(err))
 		os.Exit(1)
 	}
+}
+
+func runCommand(subcommand string) error {
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	ctx, cancel := context.WithTimeout(sigCtx, parseExecutionTimeout(os.Getenv("ARGOCD_EXEC_TIMEOUT")))
+	defer cancel()
+
+	return executeCommand(ctx, subcommand, os.Getenv("ARGOCD_APP_PARAMETERS"), os.Getenv("ARGOCD_APP_SOURCE_PATH"), os.Stdout)
+}
+
+func executeCommand(ctx context.Context, subcommand, encodedParameters, sourcePath string, output io.Writer) error {
+	if subcommand == "generate" {
+		return plugin.Generate(ctx, encodedParameters, output)
+	}
+
+	return plugin.ListInputFiles(ctx, encodedParameters, sourcePath, output)
+}
+
+func parseExecutionTimeout(raw string) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultExecutionTimeout
+	}
+	parsed, err := time.ParseDuration(trimmed)
+	if err != nil || parsed <= 0 {
+		return defaultExecutionTimeout
+	}
+	margin := min(maxTimeoutGraceMargin, parsed/10)
+
+	return parsed - margin
 }

@@ -724,7 +724,7 @@ func writeGitProject(t *testing.T, repository, directory, source, lockSource, re
 			return mcl.GitCredentials{Username: username, Password: password}, nil
 		},
 	}
-	if err := mcl.UpdateFileWithParametersAndOptionsContext(t.Context(), filepath.Join(project, "main.mcl"), nil, options); err != nil {
+	if err := mcl.UpdateLock(t.Context(), mcl.UpdateLockRequest{Input: mcl.FileInput{Path: filepath.Join(project, "main.mcl")}, Options: options}); err != nil {
 		t.Fatalf("create locked Git dependency for %s: %v", directory, err)
 	}
 	lockPath := filepath.Join(project, "mcl.lock")

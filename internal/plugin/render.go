@@ -4,33 +4,55 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/manifest-configuration-language/mcl/pkg/mcl"
 	"github.com/shopspring/decimal"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
+
+const defaultMaxOutputBytes int64 = 64 << 20
+
+var errOutputLimitExceeded = errors.New("rendered output exceeds byte limit")
+
+type limitedOutputBuffer struct {
+	buf      bytes.Buffer
+	limit    int64
+	limitErr error
+}
+
+func (buffer *limitedOutputBuffer) Write(data []byte) (int, error) {
+	if int64(len(data)) > buffer.limit-int64(buffer.buf.Len()) {
+		buffer.limitErr = fmt.Errorf("%w: exceeds the %d-byte limit", errOutputLimitExceeded, buffer.limit)
+
+		return 0, buffer.limitErr
+	}
+
+	return buffer.buf.Write(data)
+}
 
 type renderedResource struct {
 	object               map[string]any
 	hooks                []string
 	cleanup              []string
 	cleanupPhase         string
-	wave                 int
+	wave                 int32
 	waveSet              bool
 	regular              bool
 	main                 bool
 	bootstrap            bool
-	bootstrapPriority    int
+	bootstrapPriority    int64
 	bootstrapPrioritySet bool
 	preSync              bool
 	scope                resourceScope
@@ -38,8 +60,8 @@ type renderedResource struct {
 }
 
 type operationSpec struct {
-	name   string
-	phases []string
+	operation mcl.Operation
+	phases    []string
 }
 
 type lifecycleIdentityRegistry struct {
@@ -97,24 +119,38 @@ func Generate(ctx context.Context, encodedParameters string, output io.Writer) e
 }
 
 func generateFrom(ctx context.Context, root, encodedParameters string, output io.Writer) error {
-	destinationNamespace := os.Getenv("ARGOCD_APP_NAMESPACE")
+	return generateFromWithOutputLimit(ctx, root, encodedParameters, defaultMaxOutputBytes, output)
+}
+
+func prepareEvaluation(root, encodedParameters string) (string, map[string]jsontext.Value, pluginOptions, mcl.EvaluationOptions, func(), error) {
 	parameters, options, err := readParametersWithEnvironment(encodedParameters, root, os.Environ())
 	if err != nil {
-		return err
+		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, err
 	}
 	entry, err := projectFile(root, "main.mcl")
 	if err != nil {
-		return err
+		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, err
 	}
 	evaluationOptions, cleanupCache, err := newEvaluationOptions(options)
 	if err != nil {
-		return fmt.Errorf("create authenticated dependency cache: %w", err)
+		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, fmt.Errorf("create authenticated dependency cache: %w", err)
+	}
+	configureGitCredentialProvider(&evaluationOptions)
+
+	return entry, parameters, options, evaluationOptions, cleanupCache, nil
+}
+
+func generateFromWithOutputLimit(ctx context.Context, root, encodedParameters string, maxOutputBytes int64, output io.Writer) error {
+	if maxOutputBytes < 0 {
+		maxOutputBytes = defaultMaxOutputBytes
+	}
+	destinationNamespace := os.Getenv("ARGOCD_APP_NAMESPACE")
+	entry, parameters, options, evaluationOptions, cleanupCache, err := prepareEvaluation(root, encodedParameters)
+	if err != nil {
+		return err
 	}
 	defer cleanupCache()
-	configureGitCredentialProvider(&evaluationOptions)
-	if err := mcl.FetchFileWithParametersAndOptionsContext(ctx, entry, parameters, evaluationOptions); err != nil {
-		return fmt.Errorf("fetch locked MCL dependencies: %w", err)
-	}
+
 	resources := make(map[string]*renderedResource)
 	resourceScopes := make(map[string]resourceScope)
 	unknownScopeNamespaces := make(map[string]string)
@@ -124,15 +160,22 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 	}
 	operations := operationsFor(options)
 	for _, operation := range operations {
-		bundle, err := mcl.EvaluateFileForOperationWithParametersAndOptionsContext(ctx, entry, operation.name, parameters, evaluationOptions)
+		result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
+			Input:          mcl.FileInput{Path: entry},
+			Operation:      operation.operation,
+			Parameters:     parameters,
+			Options:        evaluationOptions,
+			DependencyMode: mcl.DependencyModeLockedFetch,
+		})
 		if err != nil {
-			return fmt.Errorf("evaluate MCL %s operation: %w", operation.name, err)
+			return fmt.Errorf("evaluate MCL %s operation: %w", operation.operation, err)
 		}
+		bundle := result.Bundle
 		identityResolver, err := newResourceIdentityResolver(bundle)
 		if err != nil {
-			return fmt.Errorf("prepare MCL %s resource identity resolver: %w", operation.name, err)
+			return fmt.Errorf("prepare MCL %s resource identity resolver: %w", operation.operation, err)
 		}
-		outputPlan := mcl.NewBundleOutputPlan(bundle)
+		outputPlan := mcl.NewBundleOutputPlanForNamespace(bundle, destinationNamespace).WithOutputLimit(maxOutputBytes)
 		for _, phase := range operation.phases {
 			artifacts, err := outputPlan.RenderPhaseArtifacts(phase)
 			if err != nil {
@@ -140,9 +183,13 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 			}
 			for _, artifact := range artifacts {
 				if strings.Contains(phase, "rollback") {
+					if options.ignoreRollbackHooks {
+						continue
+					}
+
 					return fmt.Errorf("MCL lifecycle event %q has no Argo CD equivalent", phase)
 				}
-				if operation.name == "delete" && phase == "main" {
+				if operation.operation == mcl.OperationDelete && phase == "main" {
 					continue
 				}
 				object, err := decodeResource(artifact.Resource)
@@ -157,7 +204,7 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 					return errors.New("a generated-name lifecycle resource requires lifecycle.withIdentity with a stable key")
 				}
 				if err := lifecycleIdentities.register(artifact.ArtifactID, resourceID); err != nil {
-					return fmt.Errorf("MCL %s phase %s: %w", operation.name, phase, err)
+					return fmt.Errorf("MCL %s phase %s: %w", operation.operation, phase, err)
 				}
 				if resourceID.generatedName {
 					if slices.Contains(artifact.Lifecycle.Cleanup, "before-next-run") {
@@ -207,32 +254,45 @@ func generateFrom(ctx context.Context, root, encodedParameters string, output io
 	if len(resources) == 0 && !options.allowEmpty {
 		return errors.New("MCL produced no Kubernetes resources")
 	}
-	keys := make([]string, 0, len(resources))
-	for key := range resources {
-		keys = append(keys, key)
+	rendered, err := encodeRenderedResources(resources, maxOutputBytes)
+	if err != nil {
+		return err
 	}
-	sort.Strings(keys)
-	var rendered bytes.Buffer
-	for _, key := range keys {
-		item := resources[key]
-		if err := applyLifecycle(item); err != nil {
-			return fmt.Errorf("resource %s: %w", item.display, err)
-		}
-		data, err := yaml.Marshal(withExactNumbers(item.object))
-		if err != nil {
-			return fmt.Errorf("encode resource %s: %w", item.display, err)
-		}
-		if rendered.Len() > 0 {
-			rendered.WriteString("---\n")
-		}
-		rendered.Write(data)
-	}
-	if rendered.Len() == 0 && !options.allowEmpty {
+	if len(rendered) == 0 && !options.allowEmpty {
 		return errors.New("MCL produced an empty manifest stream")
 	}
-	_, err = output.Write(rendered.Bytes())
+	_, err = output.Write(rendered)
 
 	return err
+}
+
+func encodeRenderedResources(resources map[string]*renderedResource, maxOutputBytes int64) ([]byte, error) {
+	rendered := limitedOutputBuffer{limit: maxOutputBytes}
+	for _, key := range slices.Sorted(maps.Keys(resources)) {
+		item := resources[key]
+		if err := applyLifecycle(item); err != nil {
+			return nil, fmt.Errorf("resource %s: %w", item.display, err)
+		}
+		if rendered.buf.Len() > 0 {
+			if _, err := rendered.Write([]byte("---\n")); err != nil {
+				return nil, fmt.Errorf("encode resource %s: %w", item.display, err)
+			}
+		}
+		encoder := yaml.NewEncoder(&rendered)
+		encodeErr := encoder.Encode(withExactNumbers(item.object))
+		closeErr := encoder.Close()
+		if rendered.limitErr != nil {
+			return nil, fmt.Errorf("encode resource %s: %w", item.display, rendered.limitErr)
+		}
+		if encodeErr != nil {
+			return nil, fmt.Errorf("encode resource %s: %w", item.display, encodeErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("encode resource %s: %w", item.display, closeErr)
+		}
+	}
+
+	return rendered.buf.Bytes(), nil
 }
 
 func applyDestinationNamespace(object map[string]any, scope resourceScope, namespace string) {
@@ -247,9 +307,16 @@ func applyDestinationNamespace(object map[string]any, scope resourceScope, names
 }
 
 func operationsFor(options pluginOptions) []operationSpec {
-	operations := []operationSpec{{"create", []string{"bootstrap", beforeCreate, "main", afterCreate}}, {"update", []string{beforeUpdate, "main", afterUpdate}}, {"delete", []string{beforeDelete, afterDelete}}, {"rollback", []string{beforeRollback, afterRollback}}}
+	operations := []operationSpec{
+		{mcl.OperationCreate, []string{"bootstrap", beforeCreate, "main", afterCreate}},
+		{mcl.OperationUpdate, []string{beforeUpdate, "main", afterUpdate}},
+		{mcl.OperationDelete, []string{beforeDelete, afterDelete}},
+	}
+	if !options.ignoreRollbackHooks {
+		operations = append(operations, operationSpec{mcl.OperationRollback, []string{beforeRollback, afterRollback}})
+	}
 	if options.includeVerify {
-		operations = append(operations, operationSpec{verifyPhase, []string{verifyPhase}})
+		operations = append(operations, operationSpec{mcl.OperationVerify, []string{verifyPhase}})
 	}
 
 	return operations
@@ -271,28 +338,12 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 		return fmt.Errorf("resolve source directory: %w", err)
 	}
 	root = canonicalRoot
-	parameters, options, err := readParametersWithEnvironment(encodedParameters, root, os.Environ())
+	entry, parameters, options, evaluationOptions, cleanupCache, err := prepareEvaluation(root, encodedParameters)
 	if err != nil {
 		return err
-	}
-	entry, err := projectFile(root, "main.mcl")
-	if err != nil {
-		return err
-	}
-	evaluationOptions, cleanupCache, err := newEvaluationOptions(options)
-	if err != nil {
-		return fmt.Errorf("create authenticated dependency cache: %w", err)
 	}
 	defer cleanupCache()
-	configureGitCredentialProvider(&evaluationOptions)
-	if err := mcl.FetchFileWithParametersAndOptionsContext(ctx, entry, parameters, evaluationOptions); err != nil {
-		return fmt.Errorf("fetch locked MCL dependencies: %w", err)
-	}
-	projectRoot := findProjectRoot(filepath.Dir(entry))
-	projectRootFromSource, err := filepath.Rel(root, projectRoot)
-	if err != nil {
-		return fmt.Errorf("resolve MCL project root: %w", err)
-	}
+
 	repoSourcePath := path.Clean(filepath.ToSlash(sourcePath))
 	if path.IsAbs(repoSourcePath) || repoSourcePath == ".." || strings.HasPrefix(repoSourcePath, "../") {
 		return errors.New("plugin source path must be repository-relative")
@@ -306,11 +357,21 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 		inputs[parameterInput] = struct{}{}
 	}
 	for _, operation := range operationsFor(options) {
-		_, readFiles, err := evaluateWithReadFiles(ctx, entry, operation.name, parameters, evaluationOptions)
+		result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
+			Input:          mcl.FileInput{Path: entry},
+			Operation:      operation.operation,
+			Parameters:     parameters,
+			Options:        evaluationOptions,
+			DependencyMode: mcl.DependencyModeLockedFetch,
+		})
 		if err != nil {
-			return fmt.Errorf("evaluate MCL %s operation: %w", operation.name, err)
+			return fmt.Errorf("evaluate MCL %s operation: %w", operation.operation, err)
 		}
-		for _, readFile := range readFiles {
+		projectRootFromSource, err := filepath.Rel(root, result.ProjectRoot)
+		if err != nil {
+			return fmt.Errorf("resolve MCL project root: %w", err)
+		}
+		for _, readFile := range result.ReadFiles {
 			inputFromSource := path.Clean(path.Join(filepath.ToSlash(projectRootFromSource), filepath.ToSlash(readFile)))
 			repoPath := path.Clean(path.Join(repoSourcePath, inputFromSource))
 			if repoPath == ".." || strings.HasPrefix(repoPath, "../") || path.IsAbs(repoPath) {
@@ -322,11 +383,7 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 			inputs[inputFromSource] = struct{}{}
 		}
 	}
-	paths := make([]string, 0, len(inputs))
-	for input := range inputs {
-		paths = append(paths, input)
-	}
-	slices.Sort(paths)
+	paths := slices.Sorted(maps.Keys(inputs))
 	_, err = io.WriteString(output, strings.Join(paths, ";")+"\n")
 
 	return err
@@ -414,13 +471,17 @@ func assignLifecycle(item *renderedResource, phase string, lifecycle mcl.Lifecyc
 			hook = "PostSync"
 		}
 		if hook != "" {
-			if item.waveSet && item.wave != lifecycle.Priority {
-				return fmt.Errorf("MCL lifecycle events assign conflicting sync waves %d and %d", item.wave, lifecycle.Priority)
+			if lifecycle.Priority < math.MinInt32 || lifecycle.Priority > math.MaxInt32 {
+				return fmt.Errorf("MCL lifecycle priority %d for hook phase %q exceeds Argo CD's signed 32-bit sync-wave range (%d..%d)", lifecycle.Priority, phase, math.MinInt32, math.MaxInt32)
+			}
+			wave := int32(lifecycle.Priority)
+			if item.waveSet && item.wave != wave {
+				return fmt.Errorf("MCL lifecycle events assign conflicting sync waves %d and %d", item.wave, wave)
 			}
 			if !slices.Contains(item.hooks, hook) {
 				item.hooks = append(item.hooks, hook)
 			}
-			item.wave = lifecycle.Priority
+			item.wave = wave
 			item.waveSet = true
 		}
 	}
@@ -441,7 +502,7 @@ func assignLifecycle(item *renderedResource, phase string, lifecycle mcl.Lifecyc
 }
 
 func assignBootstrapWaves(resources map[string]*renderedResource) error {
-	priorities := make([]int, 0)
+	priorities := make([]int64, 0)
 	minMainWave := int64(0)
 	for _, item := range resources {
 		if item.bootstrap {
@@ -470,12 +531,16 @@ func assignBootstrapWaves(resources map[string]*renderedResource) error {
 	slices.Sort(priorities)
 	priorities = slices.Compact(priorities)
 	firstWave := minMainWave - int64(len(priorities))
-	if firstWave < -(1 << 31) {
+	if firstWave < math.MinInt32 || minMainWave-1 > math.MaxInt32 {
 		return errors.New("MCL bootstrap priorities cannot be placed before all main resources within Argo CD's supported sync-wave range")
 	}
-	waves := make(map[int]int, len(priorities))
+	waves := make(map[int64]int32, len(priorities))
 	for index, priority := range priorities {
-		waves[priority] = int(firstWave + int64(index))
+		wave := firstWave + int64(index)
+		if wave < math.MinInt32 || wave > math.MaxInt32 {
+			return errors.New("MCL bootstrap priorities cannot be placed before all main resources within Argo CD's supported sync-wave range")
+		}
+		waves[priority] = int32(wave)
 	}
 	for _, item := range resources {
 		if item.bootstrap {
@@ -542,7 +607,7 @@ func applyLifecycle(item *renderedResource) error {
 		return errors.New("resource is both a regular resource and an Argo CD hook")
 	}
 	if item.waveSet {
-		if err := setAnnotation(annotations, "argocd.argoproj.io/sync-wave", strconv.Itoa(item.wave)); err != nil {
+		if err := setAnnotation(annotations, "argocd.argoproj.io/sync-wave", strconv.FormatInt(int64(item.wave), 10)); err != nil {
 			return err
 		}
 	}

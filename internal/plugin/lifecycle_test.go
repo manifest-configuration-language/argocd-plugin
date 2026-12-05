@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,5 +199,56 @@ func TestAssignBootstrapWavesRejectsUnrepresentableOrder(t *testing.T) {
 	err := assignBootstrapWaves(map[string]*renderedResource{"bootstrap": bootstrap, "main": main})
 	if err == nil || !strings.Contains(err.Error(), "supported sync-wave range") {
 		t.Fatalf("assignBootstrapWaves() error = %v; want sync-wave range diagnostic", err)
+	}
+}
+
+func TestAssignLifecycleHookWaveBounds(t *testing.T) {
+	t.Parallel()
+
+	for _, priority := range []int64{math.MinInt32, math.MaxInt32} {
+		t.Run("valid_"+strconv.FormatInt(priority, 10), func(t *testing.T) {
+			t.Parallel()
+
+			item := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "job"}}}
+			if err := assignLifecycle(item, beforeCreate, mcl.Lifecycle{Events: []string{beforeCreate}, Priority: priority, Wait: true}); err != nil {
+				t.Fatalf("assignLifecycle(%d) unexpected error: %v", priority, err)
+			}
+			if err := applyLifecycle(item); err != nil {
+				t.Fatalf("applyLifecycle(%d) unexpected error: %v", priority, err)
+			}
+			metadata := item.object["metadata"].(map[string]any)
+			annotations := metadata["annotations"].(map[string]any)
+			if got, want := annotations["argocd.argoproj.io/sync-wave"], strconv.FormatInt(priority, 10); got != want {
+				t.Fatalf("sync-wave annotation = %v, want %q", got, want)
+			}
+		})
+	}
+
+	for _, priority := range []int64{int64(math.MinInt32) - 1, int64(math.MaxInt32) + 1, math.MinInt64, math.MaxInt64} {
+		t.Run("invalid_"+strconv.FormatInt(priority, 10), func(t *testing.T) {
+			t.Parallel()
+
+			item := &renderedResource{}
+			err := assignLifecycle(item, beforeCreate, mcl.Lifecycle{Events: []string{beforeCreate}, Priority: priority, Wait: true})
+			if err == nil || !strings.Contains(err.Error(), "signed 32-bit sync-wave range") {
+				t.Fatalf("assignLifecycle(%d) error = %v, want signed 32-bit sync-wave range error", priority, err)
+			}
+		})
+	}
+}
+
+func TestAssignBootstrapWavesPreserves64BitRelativeOrdering(t *testing.T) {
+	t.Parallel()
+
+	low := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "low"}}, bootstrap: true, bootstrapPriority: math.MinInt64, bootstrapPrioritySet: true}
+	mid := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "mid"}}, bootstrap: true, bootstrapPriority: 0, bootstrapPrioritySet: true}
+	high := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "high"}}, bootstrap: true, bootstrapPriority: math.MaxInt64, bootstrapPrioritySet: true}
+	main := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "main"}}, regular: true, main: true}
+
+	if err := assignBootstrapWaves(map[string]*renderedResource{"low": low, "mid": mid, "high": high, "main": main}); err != nil {
+		t.Fatalf("assignBootstrapWaves() error = %v", err)
+	}
+	if low.wave != -3 || mid.wave != -2 || high.wave != -1 {
+		t.Fatalf("bootstrap waves = %d, %d, %d; want -3, -2, -1", low.wave, mid.wave, high.wave)
 	}
 }

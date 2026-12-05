@@ -28,9 +28,9 @@ func displayError(root string, err error) string {
 		return err.Error()
 	}
 
-	path, sourcePath := diagnosticPath(root, diagnostic.Path)
+	path, sourceRoot, sourcePath := diagnosticPath(root, diagnostic.Path)
 	location := path
-	if line, column, ok := sourcePosition(root, sourcePath, diagnostic.Span.Start); ok {
+	if line, column, ok := sourcePosition(sourceRoot, sourcePath, diagnostic.Span.Start); ok {
 		location = fmt.Sprintf("%s:%d:%d", path, line, column)
 	}
 	if location != "" {
@@ -43,8 +43,8 @@ func displayError(root string, err error) string {
 	message := diagnostic.DisplayMessage()
 	var related []string
 	for _, item := range diagnostic.Related {
-		relatedPath, relatedSourcePath := diagnosticPath(root, item.Path)
-		if line, column, ok := sourcePosition(root, relatedSourcePath, item.Span.Start); ok {
+		relatedPath, relatedRoot, relatedSourcePath := diagnosticPath(root, item.Path)
+		if line, column, ok := sourcePosition(relatedRoot, relatedSourcePath, item.Span.Start); ok {
 			relatedPath = fmt.Sprintf("%s:%d:%d", relatedPath, line, column)
 		}
 		if item.Message != "" {
@@ -58,27 +58,55 @@ func displayError(root string, err error) string {
 	return location + message
 }
 
-func diagnosticPath(root, diagnosticPath string) (string, string) {
-	if diagnosticPath == "" {
-		return "", ""
+func diagnosticPath(root, diagPath string) (string, string, string) {
+	if diagPath == "" {
+		return "", "", ""
 	}
-	root, err := filepath.EvalSymlinks(root)
+	canonicalRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return filepath.Base(diagnosticPath), ""
+		return filepath.Base(diagPath), "", ""
 	}
-	if filepath.IsAbs(diagnosticPath) {
-		relative, err := filepath.Rel(root, diagnosticPath)
-		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-			return filepath.Base(diagnosticPath), ""
+	candidate := diagPath
+	if filepath.IsAbs(diagPath) {
+		if resolved, err := filepath.EvalSymlinks(diagPath); err == nil {
+			candidate = resolved
 		}
-		diagnosticPath = relative
 	}
-	clean := filepath.Clean(diagnosticPath)
-	if clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return filepath.Base(diagnosticPath), ""
+	if display, rel, ok := relativeWithinBase(canonicalRoot, candidate); ok {
+		return display, canonicalRoot, rel
+	}
+	projectRoot := findProjectRoot(canonicalRoot)
+	if canonicalProjectRoot, err := filepath.EvalSymlinks(projectRoot); err == nil {
+		projectRoot = canonicalProjectRoot
+	}
+	if projectRoot != canonicalRoot {
+		projectCandidate := candidate
+		if !filepath.IsAbs(projectCandidate) {
+			projectCandidate = filepath.Join(canonicalRoot, projectCandidate)
+		}
+		if display, rel, ok := relativeWithinBase(projectRoot, projectCandidate); ok {
+			return display, projectRoot, rel
+		}
 	}
 
-	return filepath.ToSlash(clean), clean
+	return filepath.Base(diagPath), "", ""
+}
+
+func relativeWithinBase(base, target string) (string, string, bool) {
+	rel := target
+	if filepath.IsAbs(target) {
+		var err error
+		rel, err = filepath.Rel(base, target)
+		if err != nil {
+			return "", "", false
+		}
+	}
+	clean := filepath.Clean(rel)
+	if clean == ".." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", "", false
+	}
+
+	return filepath.ToSlash(clean), clean, true
 }
 
 func sourcePosition(root, sourcePath string, offset int) (int, int, bool) {

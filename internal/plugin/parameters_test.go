@@ -234,8 +234,111 @@ func TestReadParametersAcceptsNoParameters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("readParameters(%q) error = %v", input, err)
 		}
-		if len(values) != 0 || options.allowEmpty || options.includeVerify || options.kubernetesVersion != "" || len(options.parameterInputs) != 0 {
+		if len(values) != 0 || options.allowEmpty || options.includeVerify || options.ignoreRollbackHooks || options.kubernetesVersion != "" || len(options.parameterInputs) != 0 {
 			t.Fatalf("readParameters(%q) = %v, %+v; want defaults", input, values, options)
 		}
+	}
+}
+
+func TestReadParametersHandlesEmptyUIInputsAndOptions(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.mcl"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	values, options, err := readParameters(`[
+		{"name":"parameters","string":"   \n\t  "},
+		{"name":"kubernetes-version","string":"   "},
+		{"name":"ignore-rollback-hooks","string":"true"}
+	]`, root)
+	if err != nil {
+		t.Fatalf("readParameters() error = %v", err)
+	}
+	if len(values) != 0 {
+		t.Fatalf("values = %v, want empty map for whitespace parameters", values)
+	}
+	if options.kubernetesVersion != "" {
+		t.Fatalf("kubernetesVersion = %q, want empty default", options.kubernetesVersion)
+	}
+	if !options.ignoreRollbackHooks {
+		t.Fatal("ignoreRollbackHooks = false, want true")
+	}
+
+	_, options, err = readParameters(`[{"name":"parameters","string":""},{"name":"kubernetes-version","string":" 1.36.4 "}]`, root)
+	if err != nil {
+		t.Fatalf("readParameters() error = %v", err)
+	}
+	if options.kubernetesVersion != "1.36.4" {
+		t.Fatalf("kubernetesVersion = %q, want trimmed version", options.kubernetesVersion)
+	}
+
+	if _, _, err := readParameters(`[{"name":"ignore-rollback-hooks","string":"maybe"}]`, root); err == nil {
+		t.Fatal("readParameters() accepted invalid ignore-rollback-hooks boolean")
+	}
+}
+
+func TestReadParametersRecordsParameterSourcesAndRejectsDuplicateKeys(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.mcl"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config", "params.json"), []byte("{\n  \"settings\": {\n    \"replicas\": 3\n  }\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const secretValue = "super-secret-env-value" // #nosec G101 -- Test fixture verifies secret values are not leaked into labels.
+	_, options, err := readParametersWithEnvironment(`[
+		{"name":"parameter-files","array":["./config/params.json"]},
+		{"name":"parameters","string":"{\"region\":\"west\"}"}
+	]`, root, []string{"ARGOCD_ENV_api_token=" + secretValue})
+	if err != nil {
+		t.Fatalf("readParametersWithEnvironment() error = %v", err)
+	}
+
+	fileSource, ok := options.parameterSources["settings"]
+	if !ok {
+		t.Fatal("missing ParameterSource for settings")
+	}
+	if fileSource.Label != "config/params.json" || fileSource.SourcePath != "config/params.json" {
+		t.Fatalf("file parameter source = %+v, want relative config/params.json", fileSource)
+	}
+	if _, hasNested := fileSource.Locations["/settings/replicas"]; !hasNested {
+		t.Fatalf("file parameter source missing nested location: %+v", fileSource.Locations)
+	}
+
+	inlineSource, ok := options.parameterSources["region"]
+	if !ok {
+		t.Fatal("missing ParameterSource for inline parameters")
+	}
+	if inlineSource.Label != `plugin parameter "parameters"` || inlineSource.SourcePath != "" || len(inlineSource.Locations) != 0 {
+		t.Fatalf("inline parameter source = %+v, want logical label without file location", inlineSource)
+	}
+
+	envSource, ok := options.parameterSources["api_token"]
+	if !ok {
+		t.Fatal("missing ParameterSource for environment variable")
+	}
+	if envSource.Label != "environment variable ARGOCD_ENV_api_token" || envSource.SourcePath != "" || len(envSource.Locations) != 0 {
+		t.Fatalf("env parameter source = %+v, want env label without file location", envSource)
+	}
+	if strings.Contains(envSource.Label, secretValue) {
+		t.Fatalf("env parameter source leaked secret value: %q", envSource.Label)
+	}
+
+	if _, _, err := readParameters(`[{"name":"parameters","string":"{\"a\":1,\"a\":2}"}]`, root); err == nil {
+		t.Fatal("readParameters() accepted duplicate keys inside inline JSON")
+	}
+	if err := os.WriteFile(filepath.Join(root, "dup.json"), []byte(`{"a":1,"a":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := readParameters(`[{"name":"parameter-files","array":["dup.json"]}]`, root); err == nil {
+		t.Fatal("readParameters() accepted duplicate keys inside parameter file")
 	}
 }

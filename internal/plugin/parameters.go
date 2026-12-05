@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/manifest-configuration-language/mcl/pkg/mcl"
 )
 
 type announcedParameter struct {
@@ -20,10 +22,12 @@ type announcedParameter struct {
 }
 
 type pluginOptions struct {
-	allowEmpty        bool
-	includeVerify     bool
-	kubernetesVersion string
-	parameterInputs   []string
+	allowEmpty          bool
+	includeVerify       bool
+	ignoreRollbackHooks bool
+	kubernetesVersion   string
+	parameterInputs     []string
+	parameterSources    map[string]mcl.ParameterSource
 }
 
 const (
@@ -41,7 +45,7 @@ func readParametersWithEnvironment(encoded, root string, environment []string) (
 	if err != nil {
 		return nil, options, err
 	}
-	if err := mergeArgoEnvironmentParameters(values, environment); err != nil {
+	if err := mergeArgoEnvironmentParameters(values, options.parameterSources, environment); err != nil {
 		return nil, options, err
 	}
 
@@ -50,7 +54,8 @@ func readParametersWithEnvironment(encoded, root string, environment []string) (
 
 func readParametersWithoutEnvironment(encoded, root string) (map[string]jsontext.Value, pluginOptions, error) {
 	values := make(map[string]jsontext.Value)
-	options := pluginOptions{}
+	sources := make(map[string]mcl.ParameterSource)
+	options := pluginOptions{parameterSources: sources}
 	if strings.TrimSpace(encoded) == "" || strings.TrimSpace(encoded) == "null" {
 		if _, err := projectFile(root, "main.mcl"); err != nil {
 			return nil, options, err
@@ -85,17 +90,21 @@ func readParametersWithoutEnvironment(encoded, root string) (map[string]jsontext
 			if len(*parameter.String) > maxParameterFileSize {
 				return nil, options, fmt.Errorf("parameters JSON exceeds %d bytes", maxParameterFileSize)
 			}
-			var object map[string]jsontext.Value
-			if err := json.Unmarshal([]byte(*parameter.String), &object); err != nil {
+			if strings.TrimSpace(*parameter.String) == "" {
+				continue
+			}
+			object, _, err := mcl.ParseParameterFile("", []byte(*parameter.String))
+			if err != nil {
 				return nil, options, fmt.Errorf("decode parameters JSON: %w", err)
 			}
-			if object == nil {
-				return nil, options, errors.New("parameters must be a JSON object")
+			inlineSources := make(map[string]mcl.ParameterSource, len(object))
+			for name := range object {
+				inlineSources[name] = mcl.ParameterSource{Label: `plugin parameter "parameters"`}
 			}
-			if err := mergeParameters(values, object); err != nil {
+			if err := mergeParameters(values, sources, object, inlineSources); err != nil {
 				return nil, options, err
 			}
-		case "allow-empty", "include-verify":
+		case "allow-empty", "include-verify", "ignore-rollback-hooks":
 			if err := requireParameterShape(parameter, "string"); err != nil {
 				return nil, options, err
 			}
@@ -103,24 +112,24 @@ func readParametersWithoutEnvironment(encoded, root string) (map[string]jsontext
 			if !value && !strings.EqualFold(*parameter.String, "false") {
 				return nil, options, fmt.Errorf("parameter %q must be true or false", parameter.Name)
 			}
-			if parameter.Name == "allow-empty" {
+			switch parameter.Name {
+			case "allow-empty":
 				options.allowEmpty = value
-			} else {
+			case "include-verify":
 				options.includeVerify = value
+			case "ignore-rollback-hooks":
+				options.ignoreRollbackHooks = value
 			}
 		case "kubernetes-version":
 			if err := requireParameterShape(parameter, "string"); err != nil {
 				return nil, options, err
 			}
-			if *parameter.String == "" {
-				return nil, options, errors.New("kubernetes-version must not be empty")
-			}
-			options.kubernetesVersion = *parameter.String
+			options.kubernetesVersion = strings.TrimSpace(*parameter.String)
 		default:
 			return nil, options, fmt.Errorf("unsupported Argo CD parameter %q", parameter.Name)
 		}
 	}
-	parameterInputs, err := loadParameterFiles(values, root, parameterFiles)
+	parameterInputs, err := loadParameterFiles(values, sources, root, parameterFiles)
 	if err != nil {
 		return nil, options, err
 	}
@@ -151,18 +160,37 @@ func requireParameterShape(parameter announcedParameter, shape string) error {
 	return nil
 }
 
-func mergeParameters(dst, src map[string]jsontext.Value) error {
-	for name, value := range src {
-		if _, exists := dst[name]; exists {
+func mergeParameters(
+	dstValues map[string]jsontext.Value,
+	dstSources map[string]mcl.ParameterSource,
+	srcValues map[string]jsontext.Value,
+	srcSources map[string]mcl.ParameterSource,
+) error {
+	names := make([]string, 0, len(srcValues))
+	for name := range srcValues {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if _, exists := dstValues[name]; exists {
+			if existing := dstSources[name].Label; existing != "" {
+				if incoming := srcSources[name].Label; incoming != "" {
+					return fmt.Errorf("parameter %q is supplied more than once (by %s and %s)", name, existing, incoming)
+				}
+			}
+
 			return fmt.Errorf("parameter %q is supplied more than once", name)
 		}
-		dst[name] = value
+		dstValues[name] = srcValues[name]
+		if source, exists := srcSources[name]; exists {
+			dstSources[name] = source
+		}
 	}
 
 	return nil
 }
 
-func mergeArgoEnvironmentParameters(values map[string]jsontext.Value, environment []string) error {
+func mergeArgoEnvironmentParameters(values map[string]jsontext.Value, sources map[string]mcl.ParameterSource, environment []string) error {
 	var variables []string
 	for _, variable := range environment {
 		if strings.HasPrefix(variable, argocdEnvironmentPrefix) {
@@ -183,7 +211,10 @@ func mergeArgoEnvironmentParameters(values map[string]jsontext.Value, environmen
 		if err != nil {
 			return fmt.Errorf("encode Argo CD environment parameter %q: %w", parameterName, err)
 		}
-		if err := mergeParameters(values, map[string]jsontext.Value{parameterName: encoded}); err != nil {
+		envSources := map[string]mcl.ParameterSource{
+			parameterName: {Label: "environment variable " + name},
+		}
+		if err := mergeParameters(values, sources, map[string]jsontext.Value{parameterName: encoded}, envSources); err != nil {
 			return err
 		}
 	}
@@ -215,7 +246,7 @@ func projectFile(root, name string) (string, error) {
 	return path, nil
 }
 
-func loadParameterFiles(values map[string]jsontext.Value, root string, names []string) ([]string, error) {
+func loadParameterFiles(values map[string]jsontext.Value, sources map[string]mcl.ParameterSource, root string, names []string) ([]string, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -289,14 +320,12 @@ func loadParameterFiles(values map[string]jsontext.Value, root string, names []s
 			return nil, fmt.Errorf("parameter files exceed the %d-byte total limit", maxParameterFilesTotal)
 		}
 		totalSize += int64(len(data))
-		var object map[string]jsontext.Value
-		if err := json.Unmarshal(data, &object); err != nil {
+		filePath := filepath.ToSlash(clean)
+		object, fileSources, err := mcl.ParseParameterFile(filePath, data)
+		if err != nil {
 			return nil, fmt.Errorf("decode parameter file %q: %w", name, err)
 		}
-		if object == nil {
-			return nil, fmt.Errorf("parameter file %q must contain a JSON object", name)
-		}
-		if err := mergeParameters(values, object); err != nil {
+		if err := mergeParameters(values, sources, object, fileSources); err != nil {
 			return nil, err
 		}
 		fileInputs, err := parameterFileInputPaths(rootDir, clean, relativeResolved)
