@@ -1,3 +1,5 @@
+import "std:lifecycle" as lifecycle
+
 let failingJob =
   apiVersion: "batch/v1"
   kind: "Job"
@@ -11,6 +13,16 @@ let failingJob =
         containers:
           - name: "fail"
             image: "busybox:1.37.0"
-            command: ["sh", "-c", "exit 1"]
-let hook = lifecycle.attach(failingJob, ["before.create"], 0, true, ["on-failure"])
+            command:
+              - "sh"
+              - "-c"
+              - "exit 1"
+let failingJobOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup:
+    - "on-failure"
+let hook = lifecycle.attach(failingJob, failingJobOptions)
 emit hook

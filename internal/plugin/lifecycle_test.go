@@ -14,7 +14,6 @@ const (
 	annotationsKey       = "annotations"
 	cleanupBeforeNextRun = "before-next-run"
 	cleanupOnSuccess     = "on-success"
-	preSyncHook          = "PreSync"
 	metadataKey          = "metadata"
 )
 
@@ -177,7 +176,7 @@ func TestAssignBootstrapWavesBeforeMainResources(t *testing.T) {
 
 	bootstrapZero := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "zero"}}, bootstrap: true, bootstrapPriority: 0, bootstrapPrioritySet: true}
 	bootstrapHigh := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "high"}}, bootstrap: true, bootstrapPriority: 1001, bootstrapPrioritySet: true}
-	main := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "main", "annotations": map[string]any{"argocd.argoproj.io/sync-wave": "0"}}}, regular: true, main: true}
+	main := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "main", "annotations": map[string]any{"argocd.argoproj.io/sync-wave": "0"}}}, regular: true, mainOnCreate: true, mainOnUpdate: true}
 	resources := map[string]*renderedResource{"bootstrap-zero": bootstrapZero, "bootstrap-high": bootstrapHigh, "main": main}
 
 	if err := assignBootstrapWaves(resources); err != nil {
@@ -195,7 +194,7 @@ func TestAssignBootstrapWavesRejectsUnrepresentableOrder(t *testing.T) {
 	t.Parallel()
 
 	bootstrap := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "bootstrap"}}, bootstrap: true, bootstrapPrioritySet: true}
-	main := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "main", "annotations": map[string]any{"argocd.argoproj.io/sync-wave": strconv.FormatInt(-(1 << 31), 10)}}}, regular: true, main: true}
+	main := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "main", "annotations": map[string]any{"argocd.argoproj.io/sync-wave": strconv.FormatInt(-(1 << 31), 10)}}}, regular: true, mainOnCreate: true, mainOnUpdate: true}
 	err := assignBootstrapWaves(map[string]*renderedResource{"bootstrap": bootstrap, "main": main})
 	if err == nil || !strings.Contains(err.Error(), "supported sync-wave range") {
 		t.Fatalf("assignBootstrapWaves() error = %v; want sync-wave range diagnostic", err)
@@ -243,7 +242,7 @@ func TestAssignBootstrapWavesPreserves64BitRelativeOrdering(t *testing.T) {
 	low := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "low"}}, bootstrap: true, bootstrapPriority: math.MinInt64, bootstrapPrioritySet: true}
 	mid := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "mid"}}, bootstrap: true, bootstrapPriority: 0, bootstrapPrioritySet: true}
 	high := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "high"}}, bootstrap: true, bootstrapPriority: math.MaxInt64, bootstrapPrioritySet: true}
-	main := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "main"}}, regular: true, main: true}
+	main := &renderedResource{object: map[string]any{metadataKey: map[string]any{"name": "main"}}, regular: true, mainOnCreate: true, mainOnUpdate: true}
 
 	if err := assignBootstrapWaves(map[string]*renderedResource{"low": low, "mid": mid, "high": high, "main": main}); err != nil {
 		t.Fatalf("assignBootstrapWaves() error = %v", err)

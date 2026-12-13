@@ -4,7 +4,7 @@ kind: Kustomization
 namespace: argocd
 
 resources:
-  - https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.1/manifests/install.yaml
+  - https://github.com/argoproj/argo-cd//manifests/cluster-install?ref=v3.6.1&timeout=2m
 
 patches:
   - path: argocd-repo-server-patch.yaml

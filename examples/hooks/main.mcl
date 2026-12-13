@@ -1,3 +1,5 @@
+import "std:lifecycle" as lifecycle
+
 let migration =
   apiVersion: "batch/v1"
   kind: "Job"
@@ -15,12 +17,15 @@ let migration =
               - "-c"
               - "echo migrate"
 
-let hook = lifecycle.attach(
-  migration,
-  ["before.create", "before.update"],
-  -1,
-  true,
-  ["before-next-run", "on-success"],
-)
+let migrationOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+    - "before.update"
+  priority: -1
+  wait: true
+  cleanup:
+    - "before-next-run"
+    - "on-success"
+let hook = lifecycle.attach(migration, migrationOptions)
 
 emit hook

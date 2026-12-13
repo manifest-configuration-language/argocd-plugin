@@ -1,3 +1,5 @@
+import "std:lifecycle" as lifecycle
+
 let stable =
   apiVersion: "v1"
   kind: "ConfigMap"
@@ -17,7 +19,10 @@ let beforeDeleteResource =
         containers:
           - name: "before-delete"
             image: "busybox:1.37.0"
-            command: ["sh", "-c", "echo before-delete"]
+            command:
+              - "sh"
+              - "-c"
+              - "echo before-delete"
 let afterDeleteResource =
   apiVersion: "batch/v1"
   kind: "Job"
@@ -30,9 +35,24 @@ let afterDeleteResource =
         containers:
           - name: "after-delete"
             image: "busybox:1.37.0"
-            command: ["sh", "-c", "echo after-delete"]
-let beforeDelete = lifecycle.attach(beforeDeleteResource, ["before.delete"], 0, true, [])
-let afterDelete = lifecycle.attach(afterDeleteResource, ["after.delete"], 1, true, [])
+            command:
+              - "sh"
+              - "-c"
+              - "echo after-delete"
+let beforeDeleteResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.delete"
+  priority: 0
+  wait: true
+  cleanup: []
+let beforeDelete = lifecycle.attach(beforeDeleteResource, beforeDeleteResourceOptions)
+let afterDeleteResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "after.delete"
+  priority: 1
+  wait: true
+  cleanup: []
+let afterDelete = lifecycle.attach(afterDeleteResource, afterDeleteResourceOptions)
 emit stable
 emit beforeDelete
 emit afterDelete

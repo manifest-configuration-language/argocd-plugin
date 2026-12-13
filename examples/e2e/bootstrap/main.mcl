@@ -1,3 +1,5 @@
+import "std:lifecycle" as lifecycle
+
 let crdResource =
   apiVersion: "apiextensions.k8s.io/v1"
   kind: "CustomResourceDefinition"
@@ -24,17 +26,26 @@ let crdResource =
                 properties:
                   value:
                     type: "string"
-let crd = lifecycle.attach(crdResource, ["bootstrap"], 0, true, [])
+let bootstrapOptions: lifecycle.AttachOptions =
+  events:
+    - "bootstrap"
+  priority: 0
+  wait: true
+  cleanup: []
+let crd = lifecycle.attach(crdResource, bootstrapOptions)
 let clusterRoleResource =
   apiVersion: "rbac.authorization.k8s.io/v1"
   kind: "ClusterRole"
   metadata:
     name: "mcl-e2e-bootstrap-review"
   rules:
-    - apiGroups: [""]
-      resources: ["pods"]
-      verbs: ["get"]
-let clusterRole = lifecycle.attach(clusterRoleResource, ["bootstrap"], 0, true, [])
+    - apiGroups:
+        - ""
+      resources:
+        - "pods"
+      verbs:
+        - "get"
+let clusterRole = lifecycle.attach(clusterRoleResource, bootstrapOptions)
 let widget =
   apiVersion: "e2e.example.com/v1"
   kind: "Widget"

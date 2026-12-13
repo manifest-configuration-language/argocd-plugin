@@ -50,11 +50,12 @@ type renderedResource struct {
 	wave                 int32
 	waveSet              bool
 	regular              bool
-	main                 bool
+	mainOnCreate         bool
+	mainOnUpdate         bool
 	bootstrap            bool
 	bootstrapPriority    int64
 	bootstrapPrioritySet bool
-	preSync              bool
+	generatedID          string
 	scope                resourceScope
 	display              string
 }
@@ -228,11 +229,18 @@ func generateFromWithOutputLimit(ctx context.Context, root, encodedParameters st
 				item := resources[identity]
 				if item == nil {
 					item = &renderedResource{object: object, scope: resourceID.scope, display: resourceID.display}
+					if resourceID.generatedName {
+						item.generatedID = artifact.ArtifactID
+					}
 					resources[identity] = item
 				} else if item.scope != resourceID.scope {
 					return fmt.Errorf("MCL operations resolve inconsistent resource scope for %s", resourceID.display)
 				} else if !equalResourceValues(item.object, object) {
 					return fmt.Errorf("MCL operations render conflicting contents for %s", resourceID.display)
+				}
+				if phase == "main" {
+					item.mainOnCreate = item.mainOnCreate || operation.operation == mcl.OperationCreate
+					item.mainOnUpdate = item.mainOnUpdate || operation.operation == mcl.OperationUpdate
 				}
 				if err := assignLifecycle(item, phase, artifact.Lifecycle); err != nil {
 					return fmt.Errorf("resource %s: %w", resourceID.display, err)
@@ -240,13 +248,8 @@ func generateFromWithOutputLimit(ctx context.Context, root, encodedParameters st
 			}
 		}
 	}
-	var hasBootstrap, hasPreSync bool
-	for _, item := range resources {
-		hasBootstrap = hasBootstrap || item.bootstrap
-		hasPreSync = hasPreSync || item.preSync
-	}
-	if hasBootstrap && hasPreSync {
-		return errors.New("MCL bootstrap resources cannot run before PreSync hooks in one Argo CD Application because phases precede waves; put bootstrap resources in a separate Application")
+	if err := lifecycleIdentities.validateMergedResources(resources); err != nil {
+		return err
 	}
 	if err := assignBootstrapWaves(resources); err != nil {
 		return err
@@ -344,6 +347,12 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 	}
 	defer cleanupCache()
 
+	if sourcePath == "" {
+		sourcePath, err = gitSourcePath(root)
+		if err != nil {
+			return err
+		}
+	}
 	repoSourcePath := path.Clean(filepath.ToSlash(sourcePath))
 	if path.IsAbs(repoSourcePath) || repoSourcePath == ".." || strings.HasPrefix(repoSourcePath, "../") {
 		return errors.New("plugin source path must be repository-relative")
@@ -367,14 +376,18 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 		if err != nil {
 			return fmt.Errorf("evaluate MCL %s operation: %w", operation.operation, err)
 		}
-		projectRootFromSource, err := filepath.Rel(root, result.ProjectRoot)
-		if err != nil {
-			return fmt.Errorf("resolve MCL project root: %w", err)
-		}
 		for _, readFile := range result.ReadFiles {
-			inputFromSource := path.Clean(path.Join(filepath.ToSlash(projectRootFromSource), filepath.ToSlash(readFile)))
+			input, err := filepath.Rel(root, filepath.Join(result.ProjectRoot, filepath.FromSlash(readFile)))
+			if err != nil {
+				return fmt.Errorf("resolve MCL input path %q: %w", readFile, err)
+			}
+			inputFromSource := filepath.ToSlash(input)
 			repoPath := path.Clean(path.Join(repoSourcePath, inputFromSource))
 			if repoPath == ".." || strings.HasPrefix(repoPath, "../") || path.IsAbs(repoPath) {
+				if sourcePath == "" {
+					return fmt.Errorf("cannot locate Git root for input %q; set the repository-relative Application path, e.g. ARGOCD_APP_SOURCE_PATH=apps/worker mcl-argocd inputs", inputFromSource)
+				}
+
 				return fmt.Errorf("MCL input path %q escapes the Git repository", readFile)
 			}
 			if strings.Contains(inputFromSource, ";") {
@@ -387,6 +400,25 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 	_, err = io.WriteString(output, strings.Join(paths, ";")+"\n")
 
 	return err
+}
+
+func gitSourcePath(root string) (string, error) {
+	for current := root; ; current = filepath.Dir(current) {
+		git := filepath.Join(current, ".git")
+		info, err := os.Lstat(git)
+		if err == nil && info.IsDir() {
+			info, err = os.Lstat(filepath.Join(git, "HEAD"))
+		}
+		if err == nil && info.Mode().IsRegular() {
+			return filepath.Rel(current, root)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("locate Git root: %w", err)
+		}
+		if current == filepath.Dir(current) {
+			return "", nil
+		}
+	}
 }
 
 func findProjectRoot(directory string) string {
@@ -445,7 +477,6 @@ func assignLifecycle(item *renderedResource, phase string, lifecycle mcl.Lifecyc
 		}
 		if phase == "main" && event == "main" {
 			item.regular = true
-			item.main = true
 		}
 		if phase == "bootstrap" && event == "bootstrap" {
 			item.regular = true
@@ -459,8 +490,7 @@ func assignLifecycle(item *renderedResource, phase string, lifecycle mcl.Lifecyc
 		var hook string
 		switch {
 		case (phase == beforeCreate || phase == beforeUpdate) && (event == beforeCreate || event == beforeUpdate):
-			hook = "PreSync"
-			item.preSync = true
+			hook = preSyncHook
 		case (phase == afterCreate || phase == afterUpdate) && (event == afterCreate || event == afterUpdate):
 			hook = "PostSync"
 		case phase == beforeDelete && event == beforeDelete:
@@ -506,14 +536,14 @@ func assignBootstrapWaves(resources map[string]*renderedResource) error {
 	minMainWave := int64(0)
 	for _, item := range resources {
 		if item.bootstrap {
-			if item.main || len(item.hooks) > 0 {
+			if item.mainOnCreate || item.mainOnUpdate || len(item.hooks) > 0 {
 				return fmt.Errorf("resource %s cannot be both MCL bootstrap and another lifecycle resource", item.display)
 			}
 			priorities = append(priorities, item.bootstrapPriority)
 
 			continue
 		}
-		if !item.main {
+		if !item.mainOnCreate && !item.mainOnUpdate {
 			continue
 		}
 
@@ -599,7 +629,7 @@ func applyLifecycle(item *renderedResource) error {
 	}
 	if len(item.hooks) > 0 {
 		slices.Sort(item.hooks)
-		if err := setAnnotation(annotations, "argocd.argoproj.io/hook", strings.Join(item.hooks, ",")); err != nil {
+		if err := setAnnotation(annotations, argoHookAnnotation, strings.Join(item.hooks, ",")); err != nil {
 			return err
 		}
 	}
@@ -650,7 +680,7 @@ func setAnnotation(annotations map[string]any, key, value string) error {
 }
 
 func equivalentAnnotationValue(key, existing, expected string) bool {
-	if key != "argocd.argoproj.io/hook" && key != "argocd.argoproj.io/hook-delete-policy" {
+	if key != argoHookAnnotation && key != "argocd.argoproj.io/hook-delete-policy" {
 		return existing == expected
 	}
 	values := func(value string) []string {

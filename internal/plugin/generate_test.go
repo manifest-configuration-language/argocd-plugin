@@ -21,12 +21,21 @@ func TestGenerateRendersLifecycleAndOrdinaryResources(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let resource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let resource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
     name: "hook"
-let hook = lifecycle.attach(resource, ["before.create"], 2, true, ["on-success"])
+let createOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 2
+  wait: true
+  cleanup:
+    - "on-success"
+let hook = lifecycle.attach(resource, createOptions)
 let regular =
   apiVersion: "v1"
   kind: "ConfigMap"
@@ -52,7 +61,9 @@ func TestGenerateRendersGeneratedNameHook(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let hookResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let hookResource =
   apiVersion: "batch/v1"
   kind: "Job"
   metadata:
@@ -64,8 +75,19 @@ func TestGenerateRendersGeneratedNameHook(t *testing.T) {
         containers:
           - name: "migration"
             image: "busybox:1.37.0"
-            command: ["sh", "-c", "echo migration"]
-let hook = lifecycle.withIdentity(lifecycle.attach(hookResource, ["before.create", "before.update"], 0, true, ["on-success"]), "migration-hook")
+            command:
+              - "sh"
+              - "-c"
+              - "echo migration"
+let hookResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+    - "before.update"
+  priority: 0
+  wait: true
+  cleanup:
+    - "on-success"
+let hook = lifecycle.withIdentity(lifecycle.attach(hookResource, hookResourceOptions), "migration-hook")
 emit hook
 `)
 	var output bytes.Buffer
@@ -89,12 +111,21 @@ func TestGenerateRejectsGeneratedNameHookWithoutCrossOperationIdentity(t *testin
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let hookResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let hookResource =
   apiVersion: "batch/v1"
   kind: "Job"
   metadata:
     generateName: "migration-"
-let hook = lifecycle.attach(hookResource, ["before.create", "before.update"], 0, true, [])
+let hookResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+    - "before.update"
+  priority: 0
+  wait: true
+  cleanup: []
+let hook = lifecycle.attach(hookResource, hookResourceOptions)
 emit hook
 `)
 	err := generateFrom(t.Context(), root, "[]", &bytes.Buffer{})
@@ -107,12 +138,21 @@ func TestGenerateRejectsBeforeHookCreationForGeneratedNameHook(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let hookResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let hookResource =
   apiVersion: "batch/v1"
   kind: "Job"
   metadata:
     generateName: "migration-"
-let hook = lifecycle.withIdentity(lifecycle.attach(hookResource, ["before.create"], 0, true, ["before-next-run"]), "migration-hook")
+let hookResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup:
+    - "before-next-run"
+let hook = lifecycle.withIdentity(lifecycle.attach(hookResource, hookResourceOptions), "migration-hook")
 emit hook
 `)
 	err := generateFrom(t.Context(), root, "[]", &bytes.Buffer{})
@@ -125,7 +165,9 @@ func TestGenerateKeepsGeneratedNameHooksWithSamePrefixDistinct(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let beforeResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let beforeResource =
   apiVersion: "batch/v1"
   kind: "Job"
   metadata:
@@ -153,8 +195,20 @@ let afterResource =
         containers:
           - name: "migration"
             image: "busybox:1.37.0"
-let before = lifecycle.withIdentity(lifecycle.attach(beforeResource, ["before.create"], 0, true, []), "before-hook")
-let after = lifecycle.withIdentity(lifecycle.attach(afterResource, ["after.create"], 0, true, []), "after-hook")
+let beforeResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup: []
+let before = lifecycle.withIdentity(lifecycle.attach(beforeResource, beforeResourceOptions), "before-hook")
+let afterResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "after.create"
+  priority: 0
+  wait: true
+  cleanup: []
+let after = lifecycle.withIdentity(lifecycle.attach(afterResource, afterResourceOptions), "after-hook")
 emit before
 emit after
 `)
@@ -185,7 +239,9 @@ func TestGenerateKeepsBootstrapAsRegularResource(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let bootstrapResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let bootstrapResource =
   apiVersion: "apiextensions.k8s.io/v1"
   kind: "CustomResourceDefinition"
   metadata:
@@ -205,7 +261,13 @@ func TestGenerateKeepsBootstrapAsRegularResource(t *testing.T) {
         schema:
           openAPIV3Schema:
             type: "object"
-let bootstrap = lifecycle.attach(bootstrapResource, ["bootstrap"], 0, true, [])
+let bootstrapResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "bootstrap"
+  priority: 0
+  wait: true
+  cleanup: []
+let bootstrap = lifecycle.attach(bootstrapResource, bootstrapResourceOptions)
 emit bootstrap
 `)
 	var output bytes.Buffer
@@ -220,7 +282,9 @@ emit bootstrap
 func TestGenerateDeduplicatesResourcesUsingArgoDestinationNamespace(t *testing.T) {
 	t.Setenv("ARGOCD_APP_NAMESPACE", "default")
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let createResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let createResource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
@@ -231,8 +295,20 @@ let updateResource =
   metadata:
     namespace: "default"
     name: "shared"
-let create = lifecycle.attach(createResource, ["before.create"], 0, true, [])
-let update = lifecycle.attach(updateResource, ["before.update"], 0, true, [])
+let createResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup: []
+let create = lifecycle.attach(createResource, createResourceOptions)
+let updateResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.update"
+  priority: 0
+  wait: true
+  cleanup: []
+let update = lifecycle.attach(updateResource, updateResourceOptions)
 emit create
 emit update
 `)
@@ -249,13 +325,29 @@ func TestGenerateRejectsConflictingCleanupPoliciesForJoinedHook(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let resource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let resource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
     name: "shared-hook"
-let create = lifecycle.attach(resource, ["before.create"], 0, true, ["on-success"])
-let update = lifecycle.attach(resource, ["before.update"], 0, true, ["on-failure"])
+let createOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup:
+    - "on-success"
+let create = lifecycle.attach(resource, createOptions)
+let updateOptions: lifecycle.AttachOptions =
+  events:
+    - "before.update"
+  priority: 0
+  wait: true
+  cleanup:
+    - "on-failure"
+let update = lifecycle.attach(resource, updateOptions)
 emit create
 emit update
 `)
@@ -271,18 +363,32 @@ func TestGenerateRejectsBootstrapAndPreSyncInOneApplication(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let bootstrapResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let bootstrapResource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
     name: "bootstrap"
-let bootstrap = lifecycle.attach(bootstrapResource, ["bootstrap"], 0, true, [])
+let bootstrapResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "bootstrap"
+  priority: 0
+  wait: true
+  cleanup: []
+let bootstrap = lifecycle.attach(bootstrapResource, bootstrapResourceOptions)
 let hookResource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
     name: "pre-sync"
-let hook = lifecycle.attach(hookResource, ["before.create"], 0, true, [])
+let hookResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup: []
+let hook = lifecycle.attach(hookResource, hookResourceOptions)
 emit bootstrap
 emit hook
 `)
@@ -296,12 +402,20 @@ func TestGenerateRejectsUnsupportedLifecycleWaitSemantics(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let resource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let resource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
     name: "pre-sync"
-let hook = lifecycle.attach(resource, ["before.create"], 0, false, [])
+let createOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: false
+  cleanup: []
+let hook = lifecycle.attach(resource, createOptions)
 emit hook
 `)
 	err := generateFrom(t.Context(), root, "[]", &bytes.Buffer{})
@@ -340,7 +454,9 @@ func TestGenerateMapsHelmHooksToArgoCDHooks(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let options =
+	writeProjectFile(t, root, "main.mcl", `import "std:helm" as helm
+
+let options =
   kubeVersion: "1.36.0"
   apiVersions:
     - "apps/v1"
@@ -398,7 +514,10 @@ func TestGenerateRejectsLifecycleIdentityChangingBetweenOperations(t *testing.T)
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let options =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+import "std:helm" as helm
+
+let options =
   kubeVersion: "1.36.0"
   apiVersions:
     - "batch/v1"
@@ -472,17 +591,9 @@ emit resource
 	if err := listInputFilesFrom(t.Context(), filepath.Join(root, "apps/worker"), parameters, "apps/worker", &output); err != nil {
 		t.Fatalf("listInputFilesFrom() error = %v", err)
 	}
-	inputs := []string{"main.mcl", "params.json", "params-data.json", "settings", "settings/params.json", "config/params.json", "../../cluster.mcl", "../../apps/worker/cluster-link.mcl", "../../mcl.toml", "../../mcl.lock"}
-	for _, input := range inputs {
-		if !strings.Contains(output.String(), input) {
-			t.Errorf("input list %s does not contain input %q", output.String(), input)
-		}
-	}
-	if !strings.HasSuffix(output.String(), "\n") {
-		t.Fatalf("input list %q does not end in a newline", output.String())
-	}
-	if !strings.Contains(output.String(), "../../cluster.mcl") {
-		t.Errorf("input list %q does not contain the monorepo import relative to the Application source", output.String())
+	const want = "../../cluster.mcl;../../mcl.lock;../../mcl.toml;cluster-link.mcl;config/params.json;main.mcl;params-data.json;params.json;settings;settings/params.json\n"
+	if output.String() != want {
+		t.Fatalf("inputs = %q, want %q", output.String(), want)
 	}
 }
 
@@ -512,10 +623,9 @@ emit resource
 	if err := listInputFilesFrom(t.Context(), source, "[]", "apps/worker", &output); err != nil {
 		t.Fatalf("listInputFilesFrom() error = %v", err)
 	}
-	for _, input := range []string{"../../apps/worker/schema.json", "../../apps/worker/schemas/resource.json"} {
-		if !strings.Contains(output.String(), input) {
-			t.Errorf("input list %q does not contain symlink input %q", output.String(), input)
-		}
+	const want = "../../mcl.lock;../../mcl.toml;main.mcl;schema.json;schemas/resource.json\n"
+	if output.String() != want {
+		t.Fatalf("inputs = %q, want %q", output.String(), want)
 	}
 }
 
@@ -609,7 +719,9 @@ func TestGenerateRejectsCreateUpdateManifestDrift(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let options =
+	writeProjectFile(t, root, "main.mcl", `import "std:helm" as helm
+
+let options =
   kubeVersion: "1.36.0"
   apiVersions:
     - "v1"
@@ -748,7 +860,9 @@ func TestGenerateMapsDeleteHooksAndOptionalVerification(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let beforeDeleteResource =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let beforeDeleteResource =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
@@ -763,9 +877,27 @@ let verifyResource =
   kind: "ConfigMap"
   metadata:
     name: "verify"
-let beforeDelete = lifecycle.attach(beforeDeleteResource, ["before.delete"], 1, true, [])
-let afterDelete = lifecycle.attach(afterDeleteResource, ["after.delete"], 2, true, [])
-let verify = lifecycle.attach(verifyResource, ["verify"], 3, true, [])
+let beforeDeleteResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.delete"
+  priority: 1
+  wait: true
+  cleanup: []
+let beforeDelete = lifecycle.attach(beforeDeleteResource, beforeDeleteResourceOptions)
+let afterDeleteResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "after.delete"
+  priority: 2
+  wait: true
+  cleanup: []
+let afterDelete = lifecycle.attach(afterDeleteResource, afterDeleteResourceOptions)
+let verifyResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "verify"
+  priority: 3
+  wait: true
+  cleanup: []
+let verify = lifecycle.attach(verifyResource, verifyResourceOptions)
 emit beforeDelete
 emit afterDelete
 emit verify
@@ -909,7 +1041,9 @@ func TestGenerateRespectsIgnoreRollbackHooksParameter(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let options =
+	writeProjectFile(t, root, "main.mcl", `import "std:helm" as helm
+
+let options =
   kubeVersion: "1.36.0"
   apiVersions:
     - "batch/v1"
@@ -987,7 +1121,9 @@ func TestGenerateEnforcesCompositeOutputBudget(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	writeProjectFile(t, root, "main.mcl", `let createHook =
+	writeProjectFile(t, root, "main.mcl", `import "std:lifecycle" as lifecycle
+
+let createHook =
   apiVersion: "v1"
   kind: "ConfigMap"
   metadata:
@@ -1001,8 +1137,20 @@ let updateHook =
     name: "update-hook"
   data:
     payload: "`+strings.Repeat("b", 120)+`"
-emit lifecycle.attach(createHook, ["before.create"], 0, true, [])
-emit lifecycle.attach(updateHook, ["before.update"], 0, true, [])
+let createHookOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup: []
+let updateHookOptions: lifecycle.AttachOptions =
+  events:
+    - "before.update"
+  priority: 0
+  wait: true
+  cleanup: []
+emit lifecycle.attach(createHook, createHookOptions)
+emit lifecycle.attach(updateHook, updateHookOptions)
 `)
 
 	var full bytes.Buffer
@@ -1037,5 +1185,53 @@ func writeProjectFile(t *testing.T, root, name, contents string) {
 	}
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestListInputFilesRespectsRepositoryBoundary(t *testing.T) {
+	t.Parallel()
+
+	const app = "apps/worker"
+	for _, test := range []struct {
+		name, source, marker, wantError string
+	}{
+		{name: "explicit", source: app},
+		{name: "git directory", marker: ".git/HEAD"},
+		{name: "git worktree", marker: ".git"},
+		{name: "no root", wantError: "ARGOCD_APP_SOURCE_PATH=apps/worker"},
+		{name: "nested repository", marker: "apps/.git/HEAD", wantError: "escapes the Git repository"},
+		{name: "explicit takes precedence", source: ".", marker: ".git/HEAD", wantError: "escapes the Git repository"},
+		{name: "invalid source", source: "../worker", wantError: "repository-relative"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			if test.marker != "" {
+				writeProjectFile(t, root, test.marker, "gitdir: ../worktrees/worker\n")
+			}
+			writeProjectFile(t, root, "mcl.toml", "")
+			writeProjectFile(t, root, "cluster.mcl", `export let name = "worker"`)
+			writeProjectFile(t, root, app+"/main.mcl", `import "../../cluster.mcl" as cluster
+let resource =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: cluster.name
+emit resource
+`)
+			var output bytes.Buffer
+			err := listInputFilesFrom(t.Context(), filepath.Join(root, app), "[]", test.source, &output)
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) || output.Len() != 0 {
+					t.Fatalf("inputs = %q, %v; want no output and error containing %q", output.String(), err, test.wantError)
+				}
+
+				return
+			}
+			if err != nil || output.String() != "../../cluster.mcl;../../mcl.toml;main.mcl\n" {
+				t.Fatalf("inputs = %q, %v", output.String(), err)
+			}
+		})
 	}
 }

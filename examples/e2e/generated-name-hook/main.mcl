@@ -1,3 +1,5 @@
+import "std:lifecycle" as lifecycle
+
 let migration =
   apiVersion: "batch/v1"
   kind: "Job"
@@ -13,8 +15,21 @@ let migration =
         containers:
           - name: "generated-hook"
             image: "busybox:1.37.0"
-            command: ["sh", "-c", "echo generated-hook"]
-let beforeHook = lifecycle.withIdentity(lifecycle.attach(migration, ["before.create"], 0, true, ["on-success"]), "before-migration")
+            command:
+              - "sh"
+              - "-c"
+              - "echo generated-hook"
+let migrationOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+  priority: 0
+  wait: true
+  cleanup:
+    - "on-success"
+let beforeHook = lifecycle.withIdentity(
+  lifecycle.attach(migration, migrationOptions),
+  "before-migration",
+)
 let postMigration =
   apiVersion: "batch/v1"
   kind: "Job"
@@ -31,7 +46,20 @@ let postMigration =
         containers:
           - name: "generated-hook"
             image: "busybox:1.37.0"
-            command: ["sh", "-c", "echo generated-post-hook"]
-let afterHook = lifecycle.withIdentity(lifecycle.attach(postMigration, ["after.create"], 0, true, ["on-success"]), "after-migration")
+            command:
+              - "sh"
+              - "-c"
+              - "echo generated-post-hook"
+let postMigrationOptions: lifecycle.AttachOptions =
+  events:
+    - "after.create"
+  priority: 0
+  wait: true
+  cleanup:
+    - "on-success"
+let afterHook = lifecycle.withIdentity(
+  lifecycle.attach(postMigration, postMigrationOptions),
+  "after-migration",
+)
 emit beforeHook
 emit afterHook

@@ -1,3 +1,5 @@
+import "std:lifecycle" as lifecycle
+
 let resource =
   apiVersion: "v1"
   kind: "ConfigMap"
@@ -17,7 +19,19 @@ let hookResource =
         containers:
           - name: "selective-hook"
             image: "busybox:1.37.0"
-            command: ["sh", "-c", "echo selective-hook"]
-let hook = lifecycle.attach(hookResource, ["before.create", "before.update"], 0, true, ["before-next-run", "on-success"])
+            command:
+              - "sh"
+              - "-c"
+              - "echo selective-hook"
+let hookResourceOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+    - "before.update"
+  priority: 0
+  wait: true
+  cleanup:
+    - "before-next-run"
+    - "on-success"
+let hook = lifecycle.attach(hookResource, hookResourceOptions)
 emit resource
 emit hook
