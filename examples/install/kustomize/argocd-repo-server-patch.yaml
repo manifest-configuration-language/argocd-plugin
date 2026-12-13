@@ -8,7 +8,7 @@ spec:
     spec:
       containers:
         - name: mcl
-          image: ghcr.io/manifest-configuration-language/argocd-plugin:v0.3.0
+          image: ghcr.io/manifest-configuration-language/argocd-plugin:v0.4.0@sha256:45cfdd70dbc4eca12f4200b79a8df0fe66ece294c77231e21dd3f3d49fc1a6f7
           imagePullPolicy: IfNotPresent
           command:
             - /var/run/argocd/argocd-cmp-server
