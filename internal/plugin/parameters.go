@@ -22,37 +22,22 @@ type announcedParameter struct {
 }
 
 type pluginOptions struct {
-	allowEmpty          bool
-	includeVerify       bool
-	ignoreRollbackHooks bool
-	kubernetesVersion   string
-	parameterInputs     []string
-	parameterSources    map[string]mcl.ParameterSource
+	allowEmpty           bool
+	includeVerify        bool
+	ignoreRollbackHooks  bool
+	kubernetesVersion    string
+	destinationNamespace string
+	parameterInputs      []string
+	parameterSources     map[string]mcl.ParameterSource
 }
 
 const (
-	maxParameterFileSize    = 16 << 20
-	maxParameterFilesTotal  = 64 << 20
-	argocdEnvironmentPrefix = "ARGOCD_ENV_"
+	maxParameterFileSize   = 16 << 20
+	maxParameterFilesTotal = 64 << 20
+	clusterParameter       = "cluster"
 )
 
 func readParameters(encoded, root string) (map[string]jsontext.Value, pluginOptions, error) {
-	return readParametersWithEnvironment(encoded, root, nil)
-}
-
-func readParametersWithEnvironment(encoded, root string, environment []string) (map[string]jsontext.Value, pluginOptions, error) {
-	values, options, err := readParametersWithoutEnvironment(encoded, root)
-	if err != nil {
-		return nil, options, err
-	}
-	if err := mergeArgoEnvironmentParameters(values, options.parameterSources, environment); err != nil {
-		return nil, options, err
-	}
-
-	return values, options, nil
-}
-
-func readParametersWithoutEnvironment(encoded, root string) (map[string]jsontext.Value, pluginOptions, error) {
 	values := make(map[string]jsontext.Value)
 	sources := make(map[string]mcl.ParameterSource)
 	options := pluginOptions{parameterSources: sources}
@@ -78,6 +63,21 @@ func readParametersWithoutEnvironment(encoded, root string) (map[string]jsontext
 		}
 		seen[parameter.Name] = true
 		switch parameter.Name {
+		case clusterParameter:
+			if err := requireParameterShape(parameter, "string"); err != nil {
+				return nil, options, err
+			}
+			if strings.TrimSpace(*parameter.String) == "" {
+				return nil, options, errors.New("cluster must be a nonempty string")
+			}
+			value, err := json.Marshal(*parameter.String)
+			if err != nil {
+				return nil, options, fmt.Errorf("encode cluster parameter: %w", err)
+			}
+			if err := mergeParameters(values, sources, map[string]jsontext.Value{clusterParameter: value},
+				map[string]mcl.ParameterSource{clusterParameter: {Label: `plugin parameter "cluster"`}}); err != nil {
+				return nil, options, err
+			}
 		case "parameter-files":
 			if err := requireParameterShape(parameter, "array"); err != nil {
 				return nil, options, err
@@ -184,38 +184,6 @@ func mergeParameters(
 		dstValues[name] = srcValues[name]
 		if source, exists := srcSources[name]; exists {
 			dstSources[name] = source
-		}
-	}
-
-	return nil
-}
-
-func mergeArgoEnvironmentParameters(values map[string]jsontext.Value, sources map[string]mcl.ParameterSource, environment []string) error {
-	var variables []string
-	for _, variable := range environment {
-		if strings.HasPrefix(variable, argocdEnvironmentPrefix) {
-			variables = append(variables, variable)
-		}
-	}
-	slices.Sort(variables)
-	for _, variable := range variables {
-		name, value, found := strings.Cut(variable, "=")
-		if !found {
-			return errors.New("invalid Argo CD environment variable")
-		}
-		parameterName := strings.TrimPrefix(name, argocdEnvironmentPrefix)
-		if parameterName == "" {
-			return errors.New("argo cd environment variable name must not be empty")
-		}
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			return fmt.Errorf("encode Argo CD environment parameter %q: %w", parameterName, err)
-		}
-		envSources := map[string]mcl.ParameterSource{
-			parameterName: {Label: "environment variable " + name},
-		}
-		if err := mergeParameters(values, sources, map[string]jsontext.Value{parameterName: encoded}, envSources); err != nil {
-			return err
 		}
 	}
 

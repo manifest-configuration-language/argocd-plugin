@@ -11,6 +11,8 @@ spec:
       - generate
   parameters:
     static:
+      - name: cluster
+        title: Project cluster variant
       - name: parameter-files
         title: JSON parameter files
         collectionType: array
