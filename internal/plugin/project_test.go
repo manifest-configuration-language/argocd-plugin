@@ -30,15 +30,15 @@ variants_path = "clusters"
 variant_parameter = "cluster"
 namespace_path = "namespace"
 `)
-	writeProjectFile(t, app, "app.json", `{"namespace":"sample","clusters":{"east":{"location":"Tokyo"},"west":{"location":"Osaka"}}}`)
-	writeProjectFile(t, app, "main.mcl", `param cluster: String
+	writeProjectFile(t, project, "apps/worker/app.json", `{"namespace":"sample","clusters":{"east":{"location":"Tokyo"},"west":{"location":"Osaka"}}}`)
+	writeProjectFile(t, project, "apps/worker/main.mcl", `param cluster: String
 param location: String
 
 include "./worker.mcl" with:
   cluster: cluster
   location: location
 `)
-	writeProjectFile(t, app, "worker.mcl", `param cluster: String
+	writeProjectFile(t, project, "apps/worker/worker.mcl", `param cluster: String
 param location: String
 
 emit resource "v1/ConfigMap":

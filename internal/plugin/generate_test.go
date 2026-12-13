@@ -1184,11 +1184,20 @@ emit lifecycle.attach(updateHook, updateHookOptions)
 
 func writeProjectFile(t *testing.T, root, name, contents string) {
 	t.Helper()
-	path := filepath.Join(root, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	project, err := os.OpenRoot(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+	defer func() {
+		if err := project.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	if err := project.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.WriteFile(name, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
