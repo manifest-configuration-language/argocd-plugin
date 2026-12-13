@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/manifest-configuration-language/argocd-plugin/internal/plugin"
+	"github.com/manifest-configuration-language/mcl/pkg/mcl"
 )
 
 const (
@@ -19,14 +21,34 @@ const (
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "version" && (len(os.Args) == 2 || len(os.Args) == 3 && os.Args[2] == "--json") {
+		if err := writeVersion(os.Stdout, len(os.Args) == 3); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
+		return
+	}
 	if len(os.Args) != 2 || os.Args[1] != "generate" && os.Args[1] != "inputs" {
-		fmt.Fprintln(os.Stderr, "usage: mcl-argocd generate|inputs")
+		fmt.Fprintln(os.Stderr, "usage: mcl-argocd generate|inputs|version [--json]")
 		os.Exit(2)
 	}
 	if err := runCommand(os.Args[1]); err != nil {
 		fmt.Fprintln(os.Stderr, plugin.FormatError(err))
 		os.Exit(1)
 	}
+}
+
+func writeVersion(output io.Writer, asJSON bool) error {
+	if asJSON {
+		return json.MarshalWrite(output, struct {
+			SDKVersion string `json:"sdkVersion"`
+			LockFormat int    `json:"lockFormat"`
+		}{mcl.ToolchainVersion, mcl.LockFormatVersion})
+	}
+	_, err := fmt.Fprintf(output, "mcl-argocd (MCL SDK %s, lock format %d)\n", mcl.ToolchainVersion, mcl.LockFormatVersion)
+
+	return err
 }
 
 func runCommand(subcommand string) error {
@@ -41,7 +63,7 @@ func runCommand(subcommand string) error {
 
 func executeCommand(ctx context.Context, subcommand, encodedParameters, sourcePath string, output io.Writer) error {
 	if subcommand == "generate" {
-		return plugin.Generate(ctx, encodedParameters, output)
+		return plugin.Generate(ctx, encodedParameters, sourcePath, output)
 	}
 
 	return plugin.ListInputFiles(ctx, encodedParameters, sourcePath, output)

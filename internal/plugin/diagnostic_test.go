@@ -33,6 +33,7 @@ func TestFormatErrorPreservesMonorepoModulePathAndPosition(t *testing.T) {
 
 	project := t.TempDir()
 	app := filepath.Join(project, "apps", "worker")
+	writeProjectFile(t, project, ".git/HEAD", "ref: refs/heads/main")
 	writeProjectFile(t, project, "mcl.toml", "")
 	writeProjectFile(t, project, "shared/base.mcl", `export let prefix = "worker-"
 export let invalid: String = 1
@@ -171,7 +172,7 @@ emit resource
 	})
 }
 
-func TestFormatErrorReportsEnvironmentParameterWithoutLeakingSecret(t *testing.T) {
+func TestGenerateDoesNotBindApplicationEnvironment(t *testing.T) {
 	const secretValue = "super-secret-env-token" // #nosec G101 -- Test fixture verifies secret env values are omitted from diagnostics.
 	t.Setenv("ARGOCD_ENV_count", secretValue)
 
@@ -186,11 +187,11 @@ emit resource
 `)
 	err := generateFrom(t.Context(), root, "[]", &bytes.Buffer{})
 	if err == nil {
-		t.Fatal("expected environment parameter type error")
+		t.Fatal("expected missing parameter, not an implicit environment binding")
 	}
 	formatted := displayError(root, err)
-	if !strings.Contains(formatted, "main.mcl:1:") || !strings.Contains(formatted, "source: environment variable ARGOCD_ENV_count") {
-		t.Fatalf("environment parameter diagnostic missing declaration location or env label: %s", formatted)
+	if strings.Contains(formatted, "ARGOCD_ENV_") || !strings.Contains(formatted, "count") {
+		t.Fatalf("expected a missing count diagnostic, got %s", formatted)
 	}
 	if strings.Contains(formatted, secretValue) || strings.Contains(formatted, ".json") {
 		t.Fatalf("environment parameter diagnostic leaked secret or fabricated a file path: %s", formatted)

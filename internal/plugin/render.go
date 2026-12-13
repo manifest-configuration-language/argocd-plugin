@@ -110,26 +110,26 @@ const (
 )
 
 // Generate evaluates the selected MCL project and writes a complete Argo CD manifest stream.
-func Generate(ctx context.Context, encodedParameters string, output io.Writer) error {
+func Generate(ctx context.Context, encodedParameters, sourcePath string, output io.Writer) error {
 	root, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("get source directory: %w", err)
 	}
 
-	return generateFrom(ctx, root, encodedParameters, output)
+	return generateFromWithOutputLimit(ctx, root, encodedParameters, sourcePath, defaultMaxOutputBytes, output)
 }
 
-func generateFrom(ctx context.Context, root, encodedParameters string, output io.Writer) error {
-	return generateFromWithOutputLimit(ctx, root, encodedParameters, defaultMaxOutputBytes, output)
-}
-
-func prepareEvaluation(root, encodedParameters string) (string, map[string]jsontext.Value, pluginOptions, mcl.EvaluationOptions, func(), error) {
-	parameters, options, err := readParametersWithEnvironment(encodedParameters, root, os.Environ())
+func prepareEvaluation(root, encodedParameters, sourcePath string) (string, map[string]jsontext.Value, pluginOptions, mcl.EvaluationOptions, func(), error) {
+	parameters, options, err := readParameters(encodedParameters, root)
 	if err != nil {
 		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, err
 	}
 	entry, err := projectFile(root, "main.mcl")
 	if err != nil {
+		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, err
+	}
+	options.destinationNamespace = os.Getenv("ARGOCD_APP_NAMESPACE")
+	if err := selectProjectEntry(root, entry, sourcePath, parameters, &options); err != nil {
 		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, err
 	}
 	evaluationOptions, cleanupCache, err := newEvaluationOptions(options)
@@ -141,17 +141,17 @@ func prepareEvaluation(root, encodedParameters string) (string, map[string]jsont
 	return entry, parameters, options, evaluationOptions, cleanupCache, nil
 }
 
-func generateFromWithOutputLimit(ctx context.Context, root, encodedParameters string, maxOutputBytes int64, output io.Writer) error {
+func generateFromWithOutputLimit(ctx context.Context, root, encodedParameters, sourcePath string, maxOutputBytes int64, output io.Writer) error {
 	if maxOutputBytes < 0 {
 		maxOutputBytes = defaultMaxOutputBytes
 	}
-	destinationNamespace := os.Getenv("ARGOCD_APP_NAMESPACE")
-	entry, parameters, options, evaluationOptions, cleanupCache, err := prepareEvaluation(root, encodedParameters)
+	entry, parameters, options, evaluationOptions, cleanupCache, err := prepareEvaluation(root, encodedParameters, sourcePath)
 	if err != nil {
 		return err
 	}
 	defer cleanupCache()
 
+	destinationNamespace := options.destinationNamespace
 	resources := make(map[string]*renderedResource)
 	resourceScopes := make(map[string]resourceScope)
 	unknownScopeNamespaces := make(map[string]string)
@@ -341,7 +341,7 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 		return fmt.Errorf("resolve source directory: %w", err)
 	}
 	root = canonicalRoot
-	entry, parameters, options, evaluationOptions, cleanupCache, err := prepareEvaluation(root, encodedParameters)
+	entry, parameters, options, evaluationOptions, cleanupCache, err := prepareEvaluation(root, encodedParameters, sourcePath)
 	if err != nil {
 		return err
 	}

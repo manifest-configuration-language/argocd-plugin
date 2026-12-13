@@ -1,6 +1,6 @@
 param name: String
 param message: String
-param region: String
+param cluster: String
 
 let resource =
   apiVersion: "v1"
@@ -9,6 +9,6 @@ let resource =
     name: name
   data:
     message: message
-    region: region
+    region: cluster
 
 emit resource

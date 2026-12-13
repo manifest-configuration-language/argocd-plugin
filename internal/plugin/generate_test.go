@@ -17,6 +17,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func generateFrom(ctx context.Context, root, encodedParameters string, output io.Writer) error {
+	return generateFromWithOutputLimit(ctx, root, encodedParameters, "", defaultMaxOutputBytes, output)
+}
+
 func TestGenerateRendersLifecycleAndOrdinaryResources(t *testing.T) {
 	t.Parallel()
 
@@ -429,6 +433,7 @@ func TestGenerateResolvesMonorepoImportsFromProjectRoot(t *testing.T) {
 
 	project := t.TempDir()
 	app := filepath.Join(project, "apps", "worker")
+	writeProjectFile(t, project, ".git/HEAD", "ref: refs/heads/main")
 	writeProjectFile(t, project, "mcl.toml", "")
 	writeProjectFile(t, project, "cluster.mcl", `export let clusterName = "monorepo-worker"
 `)
@@ -1154,13 +1159,13 @@ emit lifecycle.attach(updateHook, updateHookOptions)
 `)
 
 	var full bytes.Buffer
-	if err := generateFromWithOutputLimit(t.Context(), root, "[]", 2048, &full); err != nil {
+	if err := generateFromWithOutputLimit(t.Context(), root, "[]", "", 2048, &full); err != nil {
 		t.Fatalf("generateFromWithOutputLimit(2048) error = %v", err)
 	}
 	exactSize := int64(full.Len())
 
 	var exact bytes.Buffer
-	if err := generateFromWithOutputLimit(t.Context(), root, "[]", exactSize, &exact); err != nil {
+	if err := generateFromWithOutputLimit(t.Context(), root, "[]", "", exactSize, &exact); err != nil {
 		t.Fatalf("generateFromWithOutputLimit(exact=%d) error = %v", exactSize, err)
 	}
 	if !bytes.Equal(exact.Bytes(), full.Bytes()) {
@@ -1168,7 +1173,7 @@ emit lifecycle.attach(updateHook, updateHookOptions)
 	}
 
 	var partial bytes.Buffer
-	err := generateFromWithOutputLimit(t.Context(), root, "[]", exactSize-1, &partial)
+	err := generateFromWithOutputLimit(t.Context(), root, "[]", "", exactSize-1, &partial)
 	if !errors.Is(err, errOutputLimitExceeded) {
 		t.Fatalf("generateFromWithOutputLimit(exact-1) error = %v, want errOutputLimitExceeded", err)
 	}

@@ -488,11 +488,15 @@ func (s *suite) parameters(t *testing.T) {
 			"name":  "parameter-files",
 			"array": []any{"parameters.json"},
 		},
+		map[string]any{
+			"name":     "cluster",
+			stringType: "west",
+		},
 	}
 	pluginEnv := []any{
 		map[string]any{
-			"name":  "region",
-			"value": "west",
+			"name":  "cluster",
+			"value": "ignored",
 		},
 	}
 	x := s.createWithPluginParametersAndEnv(t, "examples/e2e/parameters", false, true, pluginParameters, pluginEnv)

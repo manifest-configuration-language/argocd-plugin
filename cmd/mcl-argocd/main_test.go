@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/manifest-configuration-language/mcl/pkg/mcl"
 )
 
 func TestParseExecutionTimeout(t *testing.T) {
@@ -75,5 +78,18 @@ func TestExecuteCommandHonorsContextCancellationAndCleansAuthCache(t *testing.T)
 	}
 	if strings.Contains(output.String(), "nonce") {
 		t.Fatalf("executeCommand() exposed nonce in output: %q", output.String())
+	}
+}
+
+func TestVersionReportsEmbeddedSDKAndLock(t *testing.T) {
+	t.Parallel()
+
+	var output bytes.Buffer
+	if err := writeVersion(&output, true); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`{"sdkVersion":%q,"lockFormat":%d}`, mcl.ToolchainVersion, mcl.LockFormatVersion)
+	if output.String() != want {
+		t.Fatalf("version --json = %q, want %q", output.String(), want)
 	}
 }

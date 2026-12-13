@@ -151,32 +151,23 @@ func TestReadParametersTracksIntermediateParameterSymlink(t *testing.T) {
 	}
 }
 
-func TestReadParametersMapsArgoEnvironmentToStringParameters(t *testing.T) {
+func TestReadParametersRequiresExplicitClusterString(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "main.mcl"), []byte(""), 0o600); err != nil {
-		t.Fatal(err)
+	writeProjectFile(t, root, "main.mcl", "")
+	values, _, err := readParameters(`[{"name":"cluster","string":"west"}]`, root)
+	if err != nil || string(values[clusterParameter]) != `"west"` {
+		t.Fatalf("cluster = %s, %v", values[clusterParameter], err)
 	}
-	values, _, err := readParametersWithEnvironment("", root, []string{
-		"ARGOCD_ENV_cluster=west",
-		"ARGOCD_ENV_empty=",
-		"ARGOCD_ENV_password=secret=value",
-		"ARGOCD_APP_NAME=application",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(values["cluster"]) != `"west"` || string(values["empty"]) != `""` || string(values["password"]) != `"secret=value"` {
-		t.Fatalf("Argo CD environment parameters = %v", values)
-	}
-	if _, exists := values["ARGOCD_APP_NAME"]; exists {
-		t.Fatal("readParametersWithEnvironment() exposed a non-user Argo CD variable")
-	}
-
-	_, _, err = readParametersWithEnvironment(`[{"name":"parameters","string":"{\"cluster\":\"east\"}"}]`, root, []string{"ARGOCD_ENV_cluster=west"})
-	if err == nil {
-		t.Fatal("readParametersWithEnvironment() accepted a duplicate environment parameter")
+	for _, invalid := range []string{
+		`[{"name":"cluster","string":" "}]`,
+		`[{"name":"cluster","array":["west"]}]`,
+		`[{"name":"parameters","string":"{\"cluster\":\"east\"}"},{"name":"cluster","string":"west"}]`,
+	} {
+		if _, _, err := readParameters(invalid, root); err == nil {
+			t.Fatalf("expected invalid cluster input %s to fail", invalid)
+		}
 	}
 }
 
@@ -293,13 +284,12 @@ func TestReadParametersRecordsParameterSourcesAndRejectsDuplicateKeys(t *testing
 		t.Fatal(err)
 	}
 
-	const secretValue = "super-secret-env-value" // #nosec G101 -- Test fixture verifies secret values are not leaked into labels.
-	_, options, err := readParametersWithEnvironment(`[
+	_, options, err := readParameters(`[
 		{"name":"parameter-files","array":["./config/params.json"]},
 		{"name":"parameters","string":"{\"region\":\"west\"}"}
-	]`, root, []string{"ARGOCD_ENV_api_token=" + secretValue})
+	]`, root)
 	if err != nil {
-		t.Fatalf("readParametersWithEnvironment() error = %v", err)
+		t.Fatalf("readParameters() error = %v", err)
 	}
 
 	fileSource, ok := options.parameterSources["settings"]
@@ -319,17 +309,6 @@ func TestReadParametersRecordsParameterSourcesAndRejectsDuplicateKeys(t *testing
 	}
 	if inlineSource.Label != `plugin parameter "parameters"` || inlineSource.SourcePath != "" || len(inlineSource.Locations) != 0 {
 		t.Fatalf("inline parameter source = %+v, want logical label without file location", inlineSource)
-	}
-
-	envSource, ok := options.parameterSources["api_token"]
-	if !ok {
-		t.Fatal("missing ParameterSource for environment variable")
-	}
-	if envSource.Label != "environment variable ARGOCD_ENV_api_token" || envSource.SourcePath != "" || len(envSource.Locations) != 0 {
-		t.Fatalf("env parameter source = %+v, want env label without file location", envSource)
-	}
-	if strings.Contains(envSource.Label, secretValue) {
-		t.Fatalf("env parameter source leaked secret value: %q", envSource.Label)
 	}
 
 	if _, _, err := readParameters(`[{"name":"parameters","string":"{\"a\":1,\"a\":2}"}]`, root); err == nil {

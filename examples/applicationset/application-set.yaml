@@ -4,6 +4,8 @@ metadata:
   name: mcl-apps
   namespace: argocd
 spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
   generators:
     - git:
         repoURL: https://github.com/manifest-configuration-language/argocd-plugin.git
@@ -12,18 +14,18 @@ spec:
           - path: examples/applicationset/apps/*
   template:
     metadata:
-      name: '{{path.basename}}'
+      name: '{{.path.basename}}'
     spec:
       project: default
       source:
         repoURL: https://github.com/manifest-configuration-language/argocd-plugin.git
         targetRevision: main
-        path: '{{path}}'
+        path: '{{.path.path}}'
         plugin:
           name: mcl
-          env:
-            - name: application
-              value: '{{path.basename}}'
+          parameters:
+            - name: parameters
+              string: '{{ dict "application" .path.basename | toJson }}'
       destination:
         server: https://kubernetes.default.svc
         namespace: default
