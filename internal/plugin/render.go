@@ -159,15 +159,10 @@ func generateFromWithOutputLimit(ctx context.Context, root, encodedParameters, s
 		resourcesByIdentity:  make(map[string]registeredLifecycleResource),
 		identitiesByResource: make(map[string]string),
 	}
+	evaluator := newOperationEvaluator(entry, parameters, evaluationOptions)
 	operations := operationsFor(options)
 	for _, operation := range operations {
-		result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
-			Input:          mcl.FileInput{Path: entry},
-			Operation:      operation.operation,
-			Parameters:     parameters,
-			Options:        evaluationOptions,
-			DependencyMode: mcl.DependencyModeLockedFetch,
-		})
+		result, err := evaluator.evaluate(ctx, operation.operation)
 		if err != nil {
 			return fmt.Errorf("evaluate MCL %s operation: %w", operation.operation, err)
 		}
@@ -325,6 +320,63 @@ func operationsFor(options pluginOptions) []operationSpec {
 	return operations
 }
 
+type operationEvaluator struct {
+	entry           string
+	parameters      map[string]jsontext.Value
+	options         mcl.EvaluationOptions
+	cachedByMode    map[string]mcl.EvaluationResult
+	independentSeen bool
+	independent     mcl.EvaluationResult
+}
+
+func newOperationEvaluator(entry string, parameters map[string]jsontext.Value, options mcl.EvaluationOptions) *operationEvaluator {
+	return &operationEvaluator{
+		entry:        entry,
+		parameters:   parameters,
+		options:      options,
+		cachedByMode: make(map[string]mcl.EvaluationResult),
+	}
+}
+
+func helmOperationCacheKey(operation mcl.Operation) string {
+	switch operation {
+	case mcl.OperationCreate:
+		return "create"
+	case mcl.OperationUpdate:
+		return "update"
+	default:
+		return ""
+	}
+}
+
+func (e *operationEvaluator) evaluate(ctx context.Context, operation mcl.Operation) (mcl.EvaluationResult, error) {
+	if e.independentSeen {
+		return e.independent, nil
+	}
+	mode := helmOperationCacheKey(operation)
+	if cached, ok := e.cachedByMode[mode]; ok {
+		return cached, nil
+	}
+	result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
+		Input:          mcl.FileInput{Path: e.entry},
+		Operation:      operation,
+		Parameters:     e.parameters,
+		Options:        e.options,
+		DependencyMode: mcl.DependencyModeLockedFetch,
+	})
+	if err != nil {
+		return mcl.EvaluationResult{}, err
+	}
+	if !result.OperationDependent {
+		e.independent = result
+		e.independentSeen = true
+	} else {
+		e.cachedByMode[mode] = result
+	}
+
+	return result, nil
+}
+
 // ListInputFiles writes semicolon-separated Application-source-relative paths read by MCL evaluation.
 func ListInputFiles(ctx context.Context, encodedParameters, sourcePath string, output io.Writer) error {
 	root, err := os.Getwd()
@@ -365,14 +417,9 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 		}
 		inputs[parameterInput] = struct{}{}
 	}
+	evaluator := newOperationEvaluator(entry, parameters, evaluationOptions)
 	for _, operation := range operationsFor(options) {
-		result, err := mcl.Evaluate(ctx, mcl.EvaluationRequest{
-			Input:          mcl.FileInput{Path: entry},
-			Operation:      operation.operation,
-			Parameters:     parameters,
-			Options:        evaluationOptions,
-			DependencyMode: mcl.DependencyModeLockedFetch,
-		})
+		result, err := evaluator.evaluate(ctx, operation.operation)
 		if err != nil {
 			return fmt.Errorf("evaluate MCL %s operation: %w", operation.operation, err)
 		}

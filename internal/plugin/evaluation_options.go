@@ -31,9 +31,10 @@ func newEvaluationOptions(options pluginOptions) (mcl.EvaluationOptions, func(),
 	}
 
 	return mcl.EvaluationOptions{
-		KubernetesVersion: options.kubernetesVersion,
-		CacheDirectory:    cacheDirectory,
-		ParameterSources:  options.parameterSources,
+		KubernetesVersion:        options.kubernetesVersion,
+		CacheDirectory:           cacheDirectory,
+		ParameterSources:         options.parameterSources,
+		DisableHelmSourceMapping: true,
 	}, cleanup, nil
 }
 

@@ -1249,3 +1249,67 @@ emit resource
 		})
 	}
 }
+
+func TestGenerateHelmOperationModesAndPlainReuse(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeProjectFile(t, root, "mcl.toml", "")
+	writeProjectFile(t, root, "plain/main.mcl", `import "std:lifecycle" as lifecycle
+
+let hook =
+  apiVersion: "v1"
+  kind: "ConfigMap"
+  metadata:
+    name: "plain-hook"
+
+let hookOptions: lifecycle.AttachOptions =
+  events:
+    - "before.create"
+    - "after.delete"
+  priority: 0
+  wait: true
+  cleanup: []
+
+emit resource "v1/ConfigMap":
+  metadata:
+    name: "plain-cm"
+
+emit lifecycle.attach(hook, hookOptions)
+`)
+	var plainOut bytes.Buffer
+	if err := generateFromWithOutputLimit(t.Context(), filepath.Join(root, "plain"), "[]", "plain", defaultMaxOutputBytes, &plainOut); err != nil {
+		t.Fatalf("plain generate failed: %v", err)
+	}
+	if !strings.Contains(plainOut.String(), "PostDelete,PreSync") {
+		t.Fatalf("plain output missing expected lifecycle hooks:\n%s", plainOut.String())
+	}
+
+	writeProjectFile(t, root, "helm/chart/Chart.yaml", "apiVersion: v2\nname: demo\nversion: 0.1.0\n")
+	writeProjectFile(t, root, "helm/chart/templates/cm.yaml", `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  {{- if .Release.IsInstall }}
+  annotations:
+    mode: install
+  {{- else if .Release.IsUpgrade }}
+  annotations:
+    mode: upgrade
+  {{- end }}
+`)
+	writeProjectFile(t, root, "helm/main.mcl", `import "std:helm" as helm
+
+emit each helm.render("./chart", {
+  releaseName: "demo",
+  namespace: "default",
+  kubeVersion: "v1.35.10",
+  apiVersions: [],
+},)
+`)
+	var helmOut bytes.Buffer
+	err := generateFromWithOutputLimit(t.Context(), filepath.Join(root, "helm"), "[]", "helm", defaultMaxOutputBytes, &helmOut)
+	if err == nil || !strings.Contains(err.Error(), "conflicting contents") {
+		t.Fatalf("expected conflicting contents across install/upgrade, got: %v", err)
+	}
+}
