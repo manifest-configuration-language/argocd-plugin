@@ -8,7 +8,7 @@ MCL Argo CD PluginはArgo CD Config Management Plugin SidecarとしてMCLプロ�
 
 ## 複数entryのプロジェクト
 
-Applicationの`spec.source.path`は対象の`main.mcl`があるディレクトリです。`mcl.toml`に宣言したvariantを`cluster`で選びます。
+Applicationの`spec.source.path`は対象となる`.mcl`ファイル群があるディレクトリです。ディレクトリ直下のすべての`.mcl`ファイルが評価され、`emit`したリソースだけがレンダリングされます。`mcl.toml`に宣言したvariantを`cluster`で選びます。
 
 ```yaml
 plugin:

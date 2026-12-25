@@ -30,7 +30,7 @@ func confinedProject(root, entry, sourcePath string) (string, error) {
 	if path.IsAbs(repoPath) || repoPath == ".." || strings.HasPrefix(repoPath, "../") {
 		return "", errors.New("plugin source path must be repository-relative")
 	}
-	project := findProjectRoot(filepath.Dir(entry))
+	project := findProjectRoot(entry)
 	if _, _, ok := relativeWithinBase(source, project); ok {
 		return project, nil
 	}

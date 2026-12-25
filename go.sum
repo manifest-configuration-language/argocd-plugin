@@ -199,8 +199,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/liggitt/tabwriter v0.0.0-20181228230101-89fcab3d43de h1:9TO3cAIGXtEhnIaL+V+BEER86oLrvS+kWobKpbJuye0=
 github.com/liggitt/tabwriter v0.0.0-20181228230101-89fcab3d43de/go.mod h1:zAbeS9B/r2mtpb6U+EI2rYA5OAXxsYw6wTamcNW+zcE=
-github.com/manifest-configuration-language/mcl v0.8.0 h1:KP5lsxsbFiz7WD3MvpJCtsp7Rlki9M1BbqrR7fYoU1Q=
-github.com/manifest-configuration-language/mcl v0.8.0/go.mod h1:X3Yc2aouSGXsiu/mkwZs0m/BNujBk1Igu3SLPB7Dowk=
+github.com/manifest-configuration-language/mcl v0.9.0 h1:25q1u8Z8YCTsJq4hBrjool3G0lHM0cPYHIOzOU7DJGI=
+github.com/manifest-configuration-language/mcl v0.9.0/go.mod h1:X3Yc2aouSGXsiu/mkwZs0m/BNujBk1Igu3SLPB7Dowk=
 github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=
 github.com/mattn/go-isatty v0.0.20/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
 github.com/miekg/dns v1.1.57 h1:Jzi7ApEIzwEPLHWRcafCN9LZSBbqQpxjt/wpgvg7wcM=

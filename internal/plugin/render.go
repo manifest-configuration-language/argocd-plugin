@@ -124,9 +124,9 @@ func prepareEvaluation(root, encodedParameters, sourcePath string) (string, map[
 	if err != nil {
 		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, err
 	}
-	entry, err := projectFile(root, "main.mcl")
+	entry, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, err
+		return "", nil, pluginOptions{}, mcl.EvaluationOptions{}, func() {}, fmt.Errorf("resolve source directory: %w", err)
 	}
 	options.destinationNamespace = os.Getenv("ARGOCD_APP_NAMESPACE")
 	if err := selectProjectEntry(root, entry, sourcePath, parameters, &options); err != nil {
@@ -410,7 +410,6 @@ func listInputFilesFrom(ctx context.Context, root, encodedParameters, sourcePath
 		return errors.New("plugin source path must be repository-relative")
 	}
 	inputs := make(map[string]struct{})
-	inputs["main.mcl"] = struct{}{}
 	for _, parameterInput := range options.parameterInputs {
 		if strings.Contains(parameterInput, ";") {
 			return fmt.Errorf("input path %q contains the reserved path separator ';'", parameterInput)

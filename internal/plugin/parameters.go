@@ -42,7 +42,7 @@ func readParameters(encoded, root string) (map[string]jsontext.Value, pluginOpti
 	sources := make(map[string]mcl.ParameterSource)
 	options := pluginOptions{parameterSources: sources}
 	if strings.TrimSpace(encoded) == "" || strings.TrimSpace(encoded) == "null" {
-		if _, err := projectFile(root, "main.mcl"); err != nil {
+		if err := requireMCLFiles(root); err != nil {
 			return nil, options, err
 		}
 
@@ -134,11 +134,29 @@ func readParameters(encoded, root string) (map[string]jsontext.Value, pluginOpti
 		return nil, options, err
 	}
 	options.parameterInputs = parameterInputs
-	if _, err := projectFile(root, "main.mcl"); err != nil {
+	if err := requireMCLFiles(root); err != nil {
 		return nil, options, err
 	}
 
 	return values, options, nil
+}
+
+func requireMCLFiles(root string) error {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("read source directory: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".mcl") {
+			continue
+		}
+		if entry.Type().IsRegular() {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("no .mcl files found in %q", root)
 }
 
 func requireParameterShape(parameter announcedParameter, shape string) error {

@@ -24,29 +24,24 @@ func TestProjectClusterMatchesLockedSDKBundle(t *testing.T) {
 kind = "kubernetes"
 
 [[project.entries]]
-glob = "apps/*/main.mcl"
+glob = "apps/*"
 inventory = "app.json"
 variants_path = "clusters"
 variant_parameter = "cluster"
 namespace_path = "namespace"
 `)
 	writeProjectFile(t, project, "apps/worker/app.json", `{"namespace":"sample","clusters":{"east":{"location":"Tokyo"},"west":{"location":"Osaka"}}}`)
-	writeProjectFile(t, project, "apps/worker/main.mcl", `param cluster: String
-param location: String
-
-include "./worker.mcl" with:
-  cluster: cluster
-  location: location
+	writeProjectFile(t, project, "apps/worker/params.mcl", `export param cluster: String
+export param location: String
 `)
-	writeProjectFile(t, project, "apps/worker/worker.mcl", `param cluster: String
-param location: String
+	writeProjectFile(t, project, "apps/worker/worker.mcl", `import "./params.mcl" as params
 
 emit resource "v1/ConfigMap":
   metadata:
-    name: cluster
+    name: params.cluster
     namespace: "sample"
   data:
-    location: location
+    location: params.location
 `)
 	if err := mcl.UpdateProject(t.Context(), mcl.ProjectRequest{Directory: project}); err != nil {
 		t.Fatal(err)
@@ -63,7 +58,7 @@ emit resource "v1/ConfigMap":
 		t.Fatal(err)
 	}
 	// A different application and its inventory must not be evaluated or parsed.
-	writeProjectFile(t, project, "apps/unrelated/main.mcl", "not valid MCL\n")
+	writeProjectFile(t, project, "apps/unrelated/broken.mcl", "not valid MCL\n")
 	writeProjectFile(t, project, "apps/unrelated/app.json", "not valid JSON")
 	const selected = `[{"name":"cluster","string":"west"}]`
 	generate := func(parameters string, output *bytes.Buffer) error {
@@ -87,7 +82,7 @@ emit resource "v1/ConfigMap":
 	if err := listInputFilesFrom(t.Context(), app, selected, sourcePath, &tracked); err != nil {
 		t.Fatal(err)
 	}
-	for _, required := range []string{"app.json", "../../mcl.toml", "../../mcl.lock", "main.mcl", "worker.mcl"} {
+	for _, required := range []string{"app.json", "../../mcl.toml", "../../mcl.lock", "params.mcl", "worker.mcl"} {
 		if !slices.Contains(strings.Split(strings.TrimSpace(tracked.String()), ";"), required) {
 			t.Fatalf("missing %q in inputs %s", required, tracked.String())
 		}

@@ -4,7 +4,7 @@ metadata:
   name: mcl
 spec:
   discover:
-    fileName: main.mcl
+    fileName: "*.mcl"
   generate:
     command:
       - mcl-argocd
